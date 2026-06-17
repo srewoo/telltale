@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Telltale — Live Test Fixture</title>
+<style>
+  body{font:15px/1.5 system-ui;max-width:680px;margin:40px auto;padding:0 20px;color:#2B2622;background:#F7F4EF}
+  h1{font-size:20px} h2{font-size:15px;margin-top:28px}
+  button{font:14px system-ui;padding:9px 14px;border:1px solid #CDC2B0;background:#FCFAF6;border-radius:6px;cursor:pointer;margin:4px 6px 4px 0}
+  button:hover{border-color:#B5552E}
+  pre{background:#EFEAE1;padding:12px;border-radius:6px;font-size:12px;max-height:220px;overflow:auto}
+  .muted{color:#6B6358;font-size:13px}
+</style>
+</head>
+<body>
+<h1>Telltale — Live Test Fixture</h1>
+<p class="muted">Load Telltale unpacked, enable capture for this origin in the popup, then use these buttons.
+The side panel should learn endpoints and (after ≥10 samples) flag drift.</p>
+
+<h2>1 · Build a contract (Tier-1: fetch + XHR)</h2>
+<p class="muted">Fires 12 identical-shape requests so a field is promoted to "expected".</p>
+<button onclick="learn()">Fire 12 /users/1 (fetch)</button>
+<button onclick="learnXHR()">Fire 12 /todos/1 (XHR)</button>
+
+<h2>2 · Cause drift</h2>
+<p class="muted">After learning /users/1, fetch a DIFFERENT shape at the same normalized path
+(/users/{id}) — a type change / missing field vs the learned contract.</p>
+<button onclick="drift()">Fetch /users/2 then a reshaped /users/999 (mock)</button>
+
+<h2>3 · GraphQL (keyed by operation, not URL)</h2>
+<button onclick="gql()">POST 2 operations to /graphql</button>
+
+<h2>4 · SSE (Tier-2 / Deep Capture only)</h2>
+<p class="muted">Enable <b>Deep capture (CDP)</b> in the popup first. Tier-1 cannot see EventSource bodies.</p>
+<button onclick="sse()">Connect to sse.dev/test</button>
+<button onclick="stopSse()">Disconnect</button>
+
+<h2>Log</h2>
+<pre id="log"></pre>
+
+<script>
+const API = "https://jsonplaceholder.typicode.com";
+const log = (m) => { document.getElementById("log").textContent = `${new Date().toLocaleTimeString()}  ${m}\n` + document.getElementById("log").textContent; };
+
+async function learn(){ for(let i=0;i<12;i++){ const r=await fetch(`${API}/users/1`); await r.json(); } log("12 fetch /users/1 done"); }
+function learnXHR(){ let n=0; const go=()=>{ const x=new XMLHttpRequest(); x.open("GET",`${API}/todos/1`); x.responseType="json"; x.onload=()=>{ if(++n<12) go(); else log("12 XHR /todos/1 done"); }; x.send(); }; go(); }
+
+async function drift(){
+  await (await fetch(`${API}/users/2`)).json();
+  // jsonplaceholder is static, so simulate a reshaped response via a data URL fetch
+  // at the same normalized path is not possible cross-origin; instead hit /users/999
+  // (404 -> different status class) to show status drift, plus a posts reshape.
+  const r = await fetch(`${API}/users/999`); log(`/users/999 -> ${r.status} (status-class drift vs 200)`);
+  await (await fetch(`${API}/users/3`)).json();
+  log("drift attempts fired — check the Drift tab");
+}
+
+async function gql(){
+  const body = (op)=>JSON.stringify({operationName:op,query:`query ${op}{ x }`});
+  // POST to a real graphql endpoint that echoes; using a public test endpoint:
+  try{
+    await fetch("https://countries.trevorblades.com/", {method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({operationName:"Countries",query:"query Countries{ countries { code name } }"})});
+    await fetch("https://countries.trevorblades.com/", {method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({operationName:"Continents",query:"query Continents{ continents { code name } }"})});
+    log("2 GraphQL ops posted (Countries, Continents) — should be 2 signatures");
+  }catch(e){ log("graphql error: "+e.message); }
+}
+
+let es=null;
+function sse(){ es=new EventSource("https://sse.dev/test"); es.onmessage=(e)=>log("SSE: "+e.data.slice(0,80)); es.onerror=()=>log("SSE error/closed"); log("SSE connecting…"); }
+function stopSse(){ if(es){ es.close(); es=null; log("SSE disconnected"); } }
+</script>
+</body>
+</html>

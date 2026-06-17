@@ -1,0 +1,9 @@
+.claude/
+*.md
+prototype.html
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+store/

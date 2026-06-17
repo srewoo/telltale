@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Telltale — Options</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  body{display:flex;justify-content:center;padding:28px 16px}
+  .opt{width:600px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
+  .opt-hd{padding:16px 22px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;align-items:center;gap:10px}
+  .opt-hd .logo{width:9px;height:9px;border-radius:999px;background:var(--accent)}
+  .opt-hd h1{font-size:16px;font-weight:500}
+  .opt-hd .sp{flex:1}
+  .opt-body{padding:8px 22px 22px}
+  .opt-sec{padding:18px 0;border-bottom:1px solid var(--border)}
+  .opt-sec:last-child{border-bottom:none}
+  .opt-sec h3{font-size:13px;font-weight:600;margin-bottom:3px}
+  .opt-sec .desc{font-size:12px;color:var(--text-2);margin-bottom:12px;line-height:1.5}
+  .opt-row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;gap:16px}
+  .opt-row .lbl{font-size:12.5px}.opt-row .sub{font-size:11.5px;color:var(--text-muted);margin-top:2px}
+  .tinput{font:450 12.5px "Inter Tight",sans-serif;border:1px solid var(--border-strong);background:var(--surface);
+    color:var(--text);border-radius:6px;padding:6px 9px;width:120px;text-align:center}
+  select.tinput{width:auto;text-align:left}
+  .muted{font-size:11px;color:var(--text-muted);margin-top:8px}
+</style>
+</head>
+<body>
+<div class="opt">
+  <div class="opt-hd"><span class="logo"></span><h1>Telltale — Options</h1><span class="sp"></span>
+    <button class="iconbtn" id="theme">◐</button></div>
+  <div class="opt-body">
+
+    <div class="opt-sec">
+      <h3>Privacy</h3>
+      <div class="desc">Everything stays on device. Redaction stores only structural shapes — never values.</div>
+      <div class="opt-row"><div><div class="lbl">Default redaction for new origins</div><div class="sub">Recommended: shapes-only</div></div>
+        <select class="tinput" id="redactDefault"><option value="shapes">Shapes-only (no values)</option><option value="values">Capture values</option></select></div>
+      <div class="opt-row"><div><div class="lbl">Auto-redact PII-shaped fields</div><div class="sub">emails, tokens, phones</div></div><button class="switch off" id="piiSw"></button></div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Notifications</h3>
+      <div class="opt-row"><div><div class="lbl">OS notification severity floor</div><div class="sub">Only notify at/above this level</div></div>
+        <select class="tinput" id="notifyFloor"><option value="high">High only</option><option value="medium">Medium & up</option><option value="off">Off</option></select></div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Confidence &amp; drift</h3>
+      <div class="desc">Gates alerts so the tool doesn't cry wolf on sparse traffic. Lower = more sensitive (more alerts); higher = quieter.</div>
+      <div class="opt-row"><div><div class="lbl">Promote-to-expected presence</div><div class="sub">% of observations a field must appear in</div></div><input class="tinput" id="presence" type="number" min="50" max="100" step="1"></div>
+      <div class="opt-row"><div><div class="lbl">Minimum observations</div><div class="sub">Before a disappearance can alert</div></div><input class="tinput" id="minObs" type="number" min="3" max="100" step="1"></div>
+      <div class="opt-row"><div class="lbl">Max nesting depth</div><input class="tinput" id="depth" value="12" disabled></div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Origins</h3>
+      <div class="desc">Sites Telltale has learned. Capture is per-origin opt-in (allowlist). Block an origin to deny capture even if enabled.</div>
+      <div class="opt-row"><input class="tinput" id="addOrigin" placeholder="https://api.example.com" style="width:240px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11.5px"><button class="btn sm" id="addBtn">Add to allowlist</button></div>
+      <div id="originList"><div class="muted">Loading…</div></div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Compare environments</h3>
+      <div class="desc">Diff the learned contract between two origins (e.g. prod vs staging) — fields present in only one, type mismatches, enum differences.</div>
+      <div class="opt-row" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
+        <select class="tinput" id="envA" style="width:auto"></select>
+        <span class="muted" style="margin:0">vs</span>
+        <select class="tinput" id="envB" style="width:auto"></select>
+        <button class="btn sm" id="cmpBtn">Compare</button>
+      </div>
+      <div id="envResult" style="margin-top:10px"></div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Data</h3>
+      <div class="muted">Telltale is local-first. Nothing leaves your device — no analytics, ads, or trackers.</div>
+    </div>
+
+  </div>
+</div>
+<script type="module" src="options.js"></script>
+</body>
+</html>

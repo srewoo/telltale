@@ -1,0 +1,78 @@
+// Telltale — IndexedDB persistence (F6). The contract is the only copy of the
+// data, so this layer also versions the schema and exposes eviction signals.
+const DB_NAME = "telltale";
+const DB_VERSION = 1;
+
+let _db = null;
+
+export function open() {
+  if (_db) return Promise.resolve(_db);
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      // Forward-only migrations keyed off oldVersion.
+      if (e.oldVersion < 1) {
+        const sig = db.createObjectStore("signatures", { keyPath: "id" });
+        sig.createIndex("origin", "origin", { unique: false });
+        const drift = db.createObjectStore("drifts", { keyPath: "id", autoIncrement: true });
+        drift.createIndex("origin", "origin", { unique: false });
+        drift.createIndex("signatureId", "signatureId", { unique: false });
+        db.createObjectStore("origins", { keyPath: "origin" });
+        db.createObjectStore("suppressions", { keyPath: "key" });
+        db.createObjectStore("meta", { keyPath: "key" });
+      }
+    };
+    req.onsuccess = () => { _db = req.result; resolve(_db); };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function tx(store, mode, fn) {
+  return open().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    const s = t.objectStore(store);
+    const out = fn(s);
+    t.oncomplete = () => resolve(out._result !== undefined ? out._result : out);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+const req2promise = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+export const get = (store, key) => open().then((db) => req2promise(db.transaction(store).objectStore(store).get(key)));
+export const put = (store, val) => tx(store, "readwrite", (s) => s.put(val));
+export const del = (store, key) => tx(store, "readwrite", (s) => s.delete(key));
+
+export function allByIndex(store, index, value) {
+  return open().then((db) => req2promise(
+    db.transaction(store).objectStore(store).index(index).getAll(value)));
+}
+export function all(store) {
+  return open().then((db) => req2promise(db.transaction(store).objectStore(store).getAll()));
+}
+
+// Delete every signature + drift for an origin ("forget this origin").
+export async function forgetOrigin(origin) {
+  const sigs = await allByIndex("signatures", "origin", origin);
+  const drifts = await allByIndex("drifts", "origin", origin);
+  await Promise.all([
+    ...sigs.map((s) => del("signatures", s.id)),
+    ...drifts.map((d) => del("drifts", d.id)),
+    del("origins", origin),
+  ]);
+}
+
+// Request durable storage so Chrome won't silently evict the contract (§12).
+export async function ensurePersisted() {
+  try {
+    if (!navigator.storage || !navigator.storage.persist) return false;
+    if (await navigator.storage.persisted()) return true;
+    return await navigator.storage.persist();
+  } catch { return false; }
+}
+
+export async function quota() {
+  try { return (await navigator.storage?.estimate?.()) || {}; }
+  catch { return {}; }
+}

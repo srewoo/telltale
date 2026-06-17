@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Telltale — Privacy Policy</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  body{display:flex;justify-content:center;padding:36px 18px}
+  .doc{width:640px;max-width:100%}
+  .doc h1{font-size:22px;font-weight:500;margin-bottom:4px}
+  .doc .sub{color:var(--text-2);font-size:13px;margin-bottom:24px}
+  .doc h2{font-size:15px;font-weight:600;margin:26px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+  .doc p,.doc li{font-size:13.5px;line-height:1.6;color:var(--text)}
+  .doc ul{margin:6px 0 6px 20px}
+  .doc li{margin:4px 0}
+  .doc .pill{display:inline-block;background:var(--lo-bg);color:var(--lo-fg);font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;margin-bottom:18px}
+  .doc code{font-family:"IBM Plex Mono",monospace;font-size:12px;background:var(--sunken);padding:1px 5px;border-radius:4px}
+  .doc table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12.5px}
+  .doc th,.doc td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+  .doc th{color:var(--text-2);font-weight:600}
+  .doc .never{color:var(--lo-fg);font-weight:600}
+  .doc .head{display:flex;align-items:center;gap:9px;margin-bottom:2px}
+  .doc .dot{width:10px;height:10px;border-radius:999px;background:var(--accent)}
+  .top{display:flex;gap:10px;margin-bottom:18px}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="doc">
+  <div class="top"><a class="btn sm" href="help.html" style="text-decoration:none">📖 Help & Guide</a></div>
+  <div class="head"><span class="dot"></span><h1>Telltale — Privacy Policy</h1></div>
+  <div class="sub">Last updated June 17, 2026 · applies to Telltale v1.0</div>
+  <span class="pill">Local-first · no accounts · no servers · no tracking</span>
+
+  <h2>The short version</h2>
+  <p>Telltale learns your API's shape from traffic that already runs in your browser, entirely <b>on your device</b>.
+  It has <b>no backend</b>, requires <b>no account</b>, and <b>never transmits your data anywhere</b>.
+  In the default <b>shapes-only</b> mode it stores the <em>structure</em> of responses (field names and types) and
+  <span class="never">never the values</span>.</p>
+
+  <h2>What Telltale stores (locally, in your browser)</h2>
+  <ul>
+    <li><b>Inferred schemas</b> — field names, types, how often each field appears, format hints (e.g. "looks like an email/date/UUID"), and candidate enum values.</li>
+    <li><b>Drift history</b> — records of when a contract changed (field removed, type changed, etc.).</li>
+    <li><b>Per-origin settings</b> — which sites you enabled, redaction mode, environment tag, sensitivity thresholds.</li>
+  </ul>
+  <p>All of this lives in your browser's local <code>IndexedDB</code>, scoped per website origin. You can inspect exactly
+  what's stored for the current site in the panel's <b>Stores</b> tab.</p>
+
+  <h2>What Telltale never does</h2>
+  <ul>
+    <li><span class="never">Never</span> sends your schemas, values, URLs, or any data off your device.</li>
+    <li><span class="never">Never</span> stores raw response values while in shapes-only mode (the default).</li>
+    <li><span class="never">Never</span> modifies, blocks, or alters the network traffic it observes — it only reads.</li>
+    <li><span class="never">Never</span> uses analytics, ads, fingerprinting, or third-party trackers.</li>
+  </ul>
+
+  <h2>Value capture (optional, off by default)</h2>
+  <p>If you turn <b>off</b> redaction for a site, Telltale will keep small sampled scalar values to improve enum
+  detection. These are still stored only on your device and never transmitted. Sensitive-looking fields
+  (emails, tokens, UUIDs) are detected so you can choose to redact deliberately.</p>
+
+  <h2>Permissions, and why</h2>
+  <table>
+    <tr><th>Permission</th><th>Why it's needed</th></tr>
+    <tr><td><code>storage</code> / <code>unlimitedStorage</code></td><td>Persist learned schemas locally so they survive restarts and aren't evicted.</td></tr>
+    <tr><td><code>sidePanel</code></td><td>The panel UI, bound to one tab at a time.</td></tr>
+    <tr><td><code>scripting</code></td><td>Inject the read-only <code>fetch</code>/XHR observer at page start.</td></tr>
+    <tr><td><code>tabs</code></td><td>Know which site a tab is on, to scope data and the badge per origin.</td></tr>
+    <tr><td><code>notifications</code></td><td>Optional desktop alert on high-severity drift (severity floor is configurable, can be Off).</td></tr>
+    <tr><td><code>debugger</code></td><td>Only used for opt-in <b>Deep capture</b> (see below). Idle unless you enable it for a site.</td></tr>
+    <tr><td>host access</td><td>Read responses on sites where you enable capture. Capture is <b>per-origin opt-in</b>.</td></tr>
+  </table>
+
+  <h2>Deep capture (Tier-2) disclosure</h2>
+  <p>If you enable <b>Deep capture</b> for a site, Telltale attaches Chrome's debugger to that tab to observe responses
+  that the standard observer can't see (service-worker, server-sent events, streaming). While active, Chrome shows a
+  <b>"Telltale started debugging this browser"</b> banner. This reads response bodies <b>locally only</b> — nothing is sent
+  anywhere. It's off by default and per-origin.</p>
+
+  <h2>Your controls</h2>
+  <ul>
+    <li><b>Per-origin opt-in</b> — Telltale captures nothing until you enable a site.</li>
+    <li><b>Redaction</b> — shapes-only (default) keeps no values.</li>
+    <li><b>Forget this origin</b> — one click deletes everything stored for a site.</li>
+    <li><b>Block</b> — deny capture for a site permanently.</li>
+    <li><b>Export backup</b> — take your data with you anytime.</li>
+  </ul>
+
+  <h2>Changes & contact</h2>
+  <p>Because Telltale stores nothing remotely, there is no data for us to access, share, or sell. If this policy
+  changes, the "Last updated" date above will change and the new version ships with the extension update.</p>
+</div>
+</body>
+</html>

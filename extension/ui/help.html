@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Telltale — Help & Guide</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  body{display:flex;justify-content:center;padding:36px 18px}
+  .doc{width:680px;max-width:100%}
+  .doc h1{font-size:22px;font-weight:500}
+  .doc .sub{color:var(--text-2);font-size:13px;margin:4px 0 22px}
+  .doc h2{font-size:15px;font-weight:600;margin:28px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+  .doc h3{font-size:13.5px;font-weight:600;margin:16px 0 4px}
+  .doc p,.doc li{font-size:13.5px;line-height:1.6;color:var(--text)}
+  .doc ul,.doc ol{margin:6px 0 6px 20px}
+  .doc li{margin:5px 0}
+  .doc code{font-family:"IBM Plex Mono",monospace;font-size:12px;background:var(--sunken);padding:1px 5px;border-radius:4px}
+  .doc table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12.5px}
+  .doc th,.doc td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+  .doc th{color:var(--text-2);font-weight:600}
+  .g{font-family:"IBM Plex Mono",monospace;font-weight:600}
+  .g.high{color:var(--hi-fg)} .g.med{color:var(--md-fg)} .g.low{color:var(--lo-fg)} .g.add{color:var(--d-add)} .g.null{color:var(--d-null)}
+  .head{display:flex;align-items:center;gap:9px;margin-bottom:2px}
+  .dot{width:10px;height:10px;border-radius:999px;background:var(--accent)}
+  .top{display:flex;gap:10px;margin-bottom:18px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin:10px 0}
+  .tip{font-size:12.5px;color:var(--text-2)}
+  a{color:var(--accent)}
+  .steps li{margin:8px 0}
+</style>
+</head>
+<body>
+<div class="doc">
+  <div class="top"><a class="btn sm" href="privacy.html" style="text-decoration:none">🔒 Privacy Policy</a></div>
+  <div class="head"><span class="dot"></span><h1>Telltale — Help & Guide</h1></div>
+  <div class="sub">Your API changed. Telltale noticed. Here's how to use it.</div>
+
+  <div class="card"><b>What it does, in one line:</b> Telltale quietly watches the API responses a site receives,
+  learns what each endpoint normally looks like, and tells you the moment a response drifts from that —
+  a field that vanished, a type that flipped, a new <code>null</code>. No setup, no spec, all on your device.</div>
+
+  <h2>Quick start (30 seconds)</h2>
+  <ol class="steps">
+    <li>Open a site that uses a JSON API and click the <b>Telltale</b> toolbar icon.</li>
+    <li>Toggle <b>capture on</b> for this site, then click <b>Open panel →</b>.</li>
+    <li>Use the app normally. Endpoints fill in under <b>Endpoints</b> as responses arrive.</li>
+    <li>After an endpoint is seen enough times (~10), Telltale starts watching it for drift.</li>
+    <li>Don't want to wait? Hit <b>Export a type</b> for instant TypeScript/Zod/JSON Schema/OpenAPI.</li>
+  </ol>
+
+  <h2>The panel's three tabs</h2>
+  <table>
+    <tr><th>Tab</th><th>What's there</th></tr>
+    <tr><td><b>Drift</b></td><td>The live feed of contract changes. Each item shows the endpoint, what changed, severity, and confidence. Click one for the before/after diff.</td></tr>
+    <tr><td><b>Endpoints</b></td><td>Every endpoint learned for this site, with a confidence bar. Click one to export its type or see its timeline.</td></tr>
+    <tr><td><b>Stores</b></td><td>Exactly what Telltale has stored for this site, plus export & forget controls.</td></tr>
+  </table>
+
+  <h2>How confident is "confident"?</h2>
+  <p>Telltale won't cry wolf on sparse data. A field has to be seen consistently before its disappearance counts as drift:</p>
+  <ul>
+    <li><b>rare</b> — seen only a few times; not yet monitored.</li>
+    <li><b>building</b> — gathering samples (needs ~10).</li>
+    <li><b>ready</b> — confident enough to flag real drift.</li>
+  </ul>
+  <p class="tip">You can tune this globally in Options, or per-endpoint from the export view ("Sensitivity for this endpoint").</p>
+
+  <h2>Drift types you'll see</h2>
+  <table>
+    <tr><th>Glyph</th><th>Meaning</th><th>Typical severity</th></tr>
+    <tr><td><span class="g high">▲ −</span></td><td>A stable field disappeared</td><td>High</td></tr>
+    <tr><td><span class="g med">◆ ~</span></td><td>A field's type changed (e.g. <code>int → string</code>)</td><td>High / Medium</td></tr>
+    <tr><td><span class="g null">⌀</span></td><td>First-ever <code>null</code> on a field that was never null</td><td>Medium</td></tr>
+    <tr><td><span class="g low">• +</span></td><td>A new field appeared (usually safe/additive)</td><td>Low / info</td></tr>
+    <tr><td><span class="g">⚑</span></td><td>Status code changed for the same request shape</td><td>Medium / High</td></tr>
+  </table>
+
+  <h2>When an alert is noise</h2>
+  <p>Telltale tries to suppress noisy fields (timestamps, IDs, cursors) automatically. When something slips through:</p>
+  <ul>
+    <li><b>✓ Mark as noise</b> — dismisses this exact drift and stops it recurring. The tool gets quieter as you correct it.</li>
+    <li><b>⊘ Always ignore this field</b> (in the diff) — marks a field volatile so it's never diffed again.</li>
+  </ul>
+
+  <h2>Standard vs Deep capture (CDP)</h2>
+  <p>Telltale captures in two tiers. <b>Standard</b> (default) patches <code>fetch</code>/<code>XHR</code> in the page —
+  lightweight and invisible. <b>Deep capture</b> attaches Chrome's debugger (CDP) and observes <code>Network.*</code>
+  events instead, so it sees traffic the page patch structurally can't — widening what Telltale sees to match the full
+  Network tab.</p>
+
+  <h3>What enabling Deep capture gets you</h3>
+  <table>
+    <tr><th>Traffic</th><th>Standard (fetch/XHR patch)</th><th>Deep capture (CDP)</th></tr>
+    <tr><td>Service-worker–served responses (PWAs, Workbox cache)</td><td>❌ missed (served from the SW, never hits page <code>fetch</code>)</td><td class="g add">✅</td></tr>
+    <tr><td>Server-Sent Events / <code>EventSource</code></td><td>❌</td><td class="g add">✅ (per-message JSON)</td></tr>
+    <tr><td>Streaming / <code>ReadableStream</code> bodies</td><td>⚠️ unreliable</td><td class="g add">✅</td></tr>
+    <tr><td>Responses opaque to the page (some cross-origin)</td><td>❌ body unreadable</td><td class="g add">✅</td></tr>
+    <tr><td>Plain <code>fetch</code>/XHR JSON</td><td class="g add">✅</td><td class="g add">✅</td></tr>
+  </table>
+  <p>Net effect: <b>fewer blind spots → more complete contracts and drift coverage.</b> The panel even nudges you
+  (<em>"N requests not captured — enable Deep Capture"</em>) when it detects traffic it can't read.</p>
+
+  <h3>The costs (why it's off by default)</h3>
+  <ul>
+    <li>Chrome shows a persistent <b>"Telltale started debugging this browser"</b> banner while it's active.</li>
+    <li>It <b>can't run alongside open DevTools</b> on the same tab (one debugger per tab) — Telltale backs off gracefully if DevTools is attached.</li>
+    <li>Slightly heavier than the lightweight page patch.</li>
+  </ul>
+
+  <h3>When to use it</h3>
+  <p><b>Turn it on</b> if the site is a PWA / uses a service worker, relies on SSE or streaming endpoints, or the panel
+  says requests are going uncaptured. <b>Leave it off</b> for a plain SPA hitting normal <code>fetch</code>/XHR JSON —
+  Standard already sees everything, with no banner. Enable it per-site from the popup or the panel's capture nudge.</p>
+  <p class="tip">Privacy is identical either way: Deep capture reads bodies <b>locally only</b>, shapes-only redaction
+  still applies, and nothing is ever transmitted. See the <a href="privacy.html">Privacy Policy</a>.</p>
+
+  <h2>Exporting your contract</h2>
+  <ul>
+    <li><b>One endpoint</b> — click an endpoint → choose TypeScript, Zod, JSON Schema, or OpenAPI → Copy or Download. Every export is validated against the samples it was built from.</li>
+    <li><b>The whole site</b> — Stores tab → <b>All as OpenAPI</b> or <b>All as TS module</b>.</li>
+    <li><b>Share a drift</b> — the <b>↗</b> button copies a drift as Markdown to paste into Slack or a PR.</li>
+  </ul>
+
+  <h2>Comparing environments</h2>
+  <p>Tag origins as prod / staging / dev (auto-detected from the hostname) in <b>Options</b>, then use
+  <b>Compare environments</b> to diff two of them — fields present in only one, type mismatches, enum differences.
+  Great for catching "staging has it, prod doesn't" before it bites.</p>
+
+  <h2>Troubleshooting</h2>
+  <h3>"Open panel" did nothing</h3>
+  <p>Open the panel from the popup's <b>Open panel →</b> button (it must open from that click). Reload the page if it was open before the extension loaded.</p>
+  <h3>Nothing is being captured</h3>
+  <p>Make sure capture is <b>on</b> for this site (popup), and that the site actually returns JSON. For service-worker / SSE / streaming APIs, enable <b>Deep capture</b>.</p>
+  <h3>Too many alerts</h3>
+  <p>Mark a few as noise (it learns), raise the sensitivity thresholds, or mark churny fields volatile. Noise should fall as you correct it.</p>
+  <h3>The storage warning</h3>
+  <p>Telltale uses unlimited, eviction-exempt storage, so this should stay green. If it ever isn't, use <b>Export backup</b> as a safety net.</p>
+
+  <h2>Privacy in one line</h2>
+  <p>Everything stays on your device; in shapes-only mode no response values are kept; nothing is ever transmitted.
+  Full details in the <a href="privacy.html">Privacy Policy</a>.</p>
+</div>
+</body>
+</html>

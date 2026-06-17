@@ -1,0 +1,28 @@
+{
+  "name": "telltale",
+  "version": "1.0",
+  "private": true,
+  "description": "Telltale — API Drift & Schema Detector. Chrome MV3 extension (build + test tooling).",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:ui": "vitest run test/ui",
+    "test:unit": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "assets": "node scripts/gen-assets.mjs",
+    "build": "node scripts/build.mjs",
+    "zip": "node scripts/build.mjs",
+    "verify": "vitest run --coverage && node scripts/build.mjs",
+    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@vitest/coverage-v8": "^2.1.8",
+    "archiver": "^7.0.1",
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^25.0.1",
+    "vitest": "^2.1.8"
+  }
+}
