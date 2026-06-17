@@ -12,6 +12,7 @@
     "test:unit": "vitest run test/unit",
     "test:integration": "vitest run test/integration",
     "assets": "node scripts/gen-assets.mjs",
+    "screenshots": "node scripts/gen-screenshots.mjs",
     "build": "node scripts/build.mjs",
     "zip": "node scripts/build.mjs",
     "verify": "vitest run --coverage && node scripts/build.mjs",
