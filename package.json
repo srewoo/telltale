@@ -1,10 +1,12 @@
 {
   "name": "telltale",
-  "version": "1.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Telltale — API Drift & Schema Detector. Chrome MV3 extension (build + test tooling).",
+  "description": "Detect API schema drift and response anomalies. Catch breaking changes with contract testing and JSON schema checks.",
   "type": "module",
   "scripts": {
+    "gen": "node scripts/gen-interceptor.mjs",
+    "gen:check": "node scripts/gen-interceptor.mjs --check",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -15,7 +17,7 @@
     "screenshots": "node scripts/gen-screenshots.mjs",
     "build": "node scripts/build.mjs",
     "zip": "node scripts/build.mjs",
-    "verify": "vitest run --coverage && node scripts/build.mjs",
+    "verify": "node scripts/gen-interceptor.mjs --check && vitest run --coverage && node scripts/build.mjs",
     "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
   },
   "devDependencies": {

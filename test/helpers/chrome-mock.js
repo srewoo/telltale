@@ -44,6 +44,54 @@ function makeStorageArea(initial = {}) {
   };
 }
 
+// chrome.permissions with a real grant set, so least-privilege capture can be
+// tested end to end: `grantedOrigins` seeds it, `grantAll` makes every request
+// succeed, and `denyRequests` makes the user say no.
+function makePermissions(opts = {}) {
+  const granted = new Set(opts.grantedOrigins || []);
+  const onAdded = makeEvent(), onRemoved = makeEvent();
+  const has = (o) => opts.grantAll === true || granted.has(o);
+  return {
+    contains: vi.fn(({ origins = [] } = {}) => Promise.resolve(origins.every(has))),
+    request: vi.fn(({ origins = [] } = {}) => {
+      if (opts.denyRequests) return Promise.resolve(false);
+      origins.forEach((o) => granted.add(o));
+      onAdded._emit({ origins });
+      return Promise.resolve(true);
+    }),
+    remove: vi.fn(({ origins = [] } = {}) => {
+      origins.forEach((o) => granted.delete(o));
+      onRemoved._emit({ origins });
+      return Promise.resolve(true);
+    }),
+    getAll: vi.fn(() => Promise.resolve({ permissions: [], origins: [...granted] })),
+    onAdded, onRemoved,
+    _granted: granted,
+  };
+}
+
+// chrome.scripting with a real registration table, so reconcile() can be
+// asserted on rather than mocked away.
+function makeScripting(opts = {}) {
+  const registered = new Map();
+  return {
+    registerContentScripts: opts.noScripting ? undefined : vi.fn((scripts) => {
+      for (const s of scripts) {
+        if (registered.has(s.id)) return Promise.reject(new Error(`Duplicate script ID '${s.id}'`));
+      }
+      for (const s of scripts) registered.set(s.id, s);
+      return Promise.resolve();
+    }),
+    unregisterContentScripts: vi.fn(({ ids } = {}) => {
+      for (const id of ids || registered.keys()) registered.delete(id);
+      return Promise.resolve();
+    }),
+    getRegisteredContentScripts: vi.fn(() => Promise.resolve([...registered.values()])),
+    executeScript: vi.fn(() => Promise.resolve([])),
+    _registered: registered,
+  };
+}
+
 /**
  * Create a fresh chrome mock.
  * @param {object} opts
@@ -104,8 +152,9 @@ export function makeChrome(opts = {}) {
       open: vi.fn(() => Promise.resolve()),
     },
     notifications: { create: vi.fn((opts2, cb) => cb && cb("notif-id")) },
-    permissions: { contains: vi.fn(() => Promise.resolve(true)) },
-    debugger: {
+    permissions: makePermissions(opts),
+    scripting: makeScripting(opts),
+    debugger: opts.noDebugger ? undefined : {
       attach: vi.fn((target, version, cb) => cb && cb()),
       detach: vi.fn((target, cb) => cb && cb()),
       sendCommand: vi.fn((target, method, params, cb) => cb && cb({})),

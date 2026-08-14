@@ -99,6 +99,37 @@ export function redactPII(node, name) {
   return node;
 }
 
+// ---- WebSocket message typing (B5) -----------------------------------------
+// A single socket usually multiplexes many message kinds behind one URL — the
+// same one-URL-many-shapes problem GraphQL has. Nearly every protocol tags the
+// kind in a well-known top-level field, so we key on that; without it every
+// frame collapses into one useless union.
+const WS_TYPE_KEYS = ["type", "event", "op", "action", "kind", "method", "topic", "channel"];
+const MAX_TYPE_LEN = 64;
+
+export function wsMessageType(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  for (const k of WS_TYPE_KEYS) {
+    const val = v[k];
+    if (typeof val === "string" && val.length > 0 && val.length <= MAX_TYPE_LEN) return `${k}:${val}`;
+    if (typeof val === "number" && Number.isFinite(val)) return `${k}:${val}`;
+  }
+  return null;
+}
+
+// Parse a request body into a JSON value, or null when it isn't JSON. Used for
+// request-shape inference (B4) — content-type headers are unreliable across
+// fetch's many input forms, so we go by whether it actually parses.
+export function parseJsonBody(body) {
+  if (typeof body !== "string") return null;
+  const s = body.trim();
+  if (!s || (s[0] !== "{" && s[0] !== "[")) return null;
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === "object" ? v : null;
+  } catch { return null; }
+}
+
 // Parse GraphQL operation info from a request body.
 export function parseGqlInfo(reqBody) {
   try {

@@ -31,6 +31,28 @@
     </div>
   </div>
 
+  <div class="banner evict" id="bnLost">
+    <span style="font-size:14px">⚠</span>
+    <div>
+      <span class="ttl">Learned contracts were lost.</span>
+      Browser storage was cleared since Telltale last ran.
+      <div class="acts">
+        <button class="btn sm" id="restoreBtn">⤒ Restore from backup</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="banner evict" id="bnQuota">
+    <span style="font-size:14px">⚠</span>
+    <div>
+      <span class="ttl" id="quotaTtl">Storage is nearly full.</span>
+      Old contracts may be evicted. Back up now or forget origins you no longer watch.
+      <div class="acts">
+        <button class="btn sm" id="quotaBackupBtn">⤓ Back up now</button>
+      </div>
+    </div>
+  </div>
+
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" data-view="drift" aria-selected="false">Drift <span class="badge" id="driftBadge" hidden>0</span></button>
     <button class="tab" role="tab" data-view="endpoints" aria-selected="true">Endpoints <span class="count" id="epCount">0</span></button>
@@ -43,6 +65,8 @@
     <div class="view" id="view-stores"></div>
     <div class="view" id="view-diff"></div>
     <div class="view" id="view-export"></div>
+    <div class="view" id="view-spec"></div>
+    <input type="file" id="specFile" accept=".json,application/json" hidden>
     <div class="view" id="view-empty">
       <div class="empty">
         <div class="mark">◷</div>

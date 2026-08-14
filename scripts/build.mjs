@@ -1,20 +1,36 @@
 #!/usr/bin/env node
-// Telltale build — produce a Chrome Web Store-ready zip of the extension/ folder.
+// Telltale build — produce Chrome Web Store-ready zips of the extension/ folder.
 // Validates the manifest, copies the shippable tree into dist/, and zips it.
 //
-// Usage: node scripts/build.mjs
+// TWO VARIANTS ship, because `debugger` cannot be an optional permission and is
+// far and away the scariest thing in the install prompt:
+//
+//   standard  — extension/manifest.json as committed. No `debugger`, no declared
+//               host permissions, no declared content scripts. Tier-1 capture is
+//               registered at runtime per origin the user opts into.
+//   deep      — the same tree plus `debugger`, for engineers who need Tier-2
+//               (service-worker/SSE/streaming/opaque bodies, pre-injection
+//               sockets) and accept Chrome's debugging banner.
+//
+// Usage:
+//   node scripts/build.mjs              # both variants
+//   node scripts/build.mjs --standard   # standard only
+//   node scripts/build.mjs --deep       # deep only
 import { createWriteStream } from "node:fs";
-import { mkdir, rm, readFile, cp, stat } from "node:fs/promises";
+import { mkdir, rm, readFile, writeFile, cp, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import archiver from "archiver";
+import { generate, OUTPUT } from "./gen-interceptor.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(root, "extension");
 const DIST = join(root, "dist");
 
-// Files/dirs that must never ship in the store package.
-const EXCLUDE = new Set(["test-fixture.html"]);
+// Files/dirs that must never ship in the store package. The interceptor
+// TEMPLATE is build input, not shippable code — only the generated
+// interceptor.js belongs in the zip.
+const EXCLUDE = new Set(["test-fixture.html", "interceptor.template.js"]);
 
 async function readManifest() {
   const raw = await readFile(join(SRC, "manifest.json"), "utf8");
@@ -58,12 +74,60 @@ function zipDir(srcDir, outFile) {
   });
 }
 
-async function main() {
-  const manifest = await readManifest();
-  await validateAssets(manifest);
+// Shipping a stale interceptor would ship shape logic that disagrees with the
+// worker's — the one divergence this codebase cannot tolerate.
+async function assertInterceptorFresh() {
+  const { code } = await generate();
+  const onDisk = await readFile(OUTPUT, "utf8").catch(() => null);
+  if (onDisk !== code) {
+    throw new Error("extension/src/interceptor.js is stale — run `npm run gen` before building.");
+  }
+}
 
-  await rm(DIST, { recursive: true, force: true });
-  const pkgDir = join(DIST, "extension");
+// The only difference between the two packages. Keeping it as a declarative
+// transform (rather than a second checked-in manifest) means the two can't drift.
+export const VARIANTS = {
+  standard: {
+    dir: "extension",
+    suffix: "",
+    transform: (m) => m,
+    note: "no debugger, no declared host access — Tier-1 registered per opted-in origin",
+  },
+  deep: {
+    dir: "extension-deep",
+    suffix: "-deep",
+    transform: (m) => ({
+      ...m,
+      name: `${m.name} (Deep)`,
+      permissions: [...m.permissions, "debugger"],
+    }),
+    note: "adds `debugger` for Tier-2 deep capture; shows Chrome's debugging banner",
+  },
+};
+
+export function assertVariantInvariants(manifest) {
+  // These are the properties that make the install prompt small. If a future
+  // edit reintroduces any of them, the build should fail rather than quietly
+  // ship a scarier package.
+  const problems = [];
+  if (manifest.permissions?.includes("debugger")) {
+    problems.push("`debugger` must not be in the standard manifest — it ships only in the deep variant.");
+  }
+  if (manifest.host_permissions?.length) {
+    problems.push("host_permissions must stay empty — site access is requested per origin at runtime.");
+  }
+  if (manifest.content_scripts?.length) {
+    problems.push("content_scripts must not be declared — they are registered per origin via chrome.scripting.");
+  }
+  if (!manifest.permissions?.includes("scripting")) {
+    problems.push("`scripting` is required for runtime content-script registration.");
+  }
+  return problems;
+}
+
+async function buildVariant(name, manifest) {
+  const v = VARIANTS[name];
+  const pkgDir = join(DIST, v.dir);
   await mkdir(pkgDir, { recursive: true });
 
   // Copy the extension tree, skipping excluded files.
@@ -71,20 +135,44 @@ async function main() {
     recursive: true,
     filter: (src) => !EXCLUDE.has(src.split("/").pop()),
   });
+  const out = v.transform(manifest);
+  await writeFile(join(pkgDir, "manifest.json"), `${JSON.stringify(out, null, 2)}\n`, "utf8");
 
-  const zipName = `telltale-v${manifest.version}.zip`;
+  const zipName = `telltale${v.suffix}-v${manifest.version}.zip`;
   const zipPath = join(DIST, zipName);
   const bytes = await zipDir(pkgDir, zipPath);
-
-  const kb = (bytes / 1024).toFixed(1);
-  console.log(`✓ Built ${zipName} (${kb} KB)`);
-  console.log(`  source : ${SRC}`);
-  console.log(`  staged : ${pkgDir}`);
-  console.log(`  zip    : ${zipPath}`);
-  console.log(`  upload this zip at https://chrome.google.com/webstore/devconsole`);
+  console.log(`✓ Built ${zipName} (${(bytes / 1024).toFixed(1)} KB) — ${v.note}`);
+  console.log(`    permissions: ${out.permissions.join(", ")}`);
+  return zipPath;
 }
 
-main().catch((err) => {
-  console.error(`✗ build failed: ${err.message}`);
-  process.exit(1);
-});
+async function main() {
+  const manifest = await readManifest();
+  await validateAssets(manifest);
+  await assertInterceptorFresh();
+
+  const problems = assertVariantInvariants(manifest);
+  if (problems.length) {
+    throw new Error(`manifest violates the least-privilege invariants:\n  - ${problems.join("\n  - ")}`);
+  }
+
+  const only = process.argv.includes("--standard") ? ["standard"]
+    : process.argv.includes("--deep") ? ["deep"]
+    : ["standard", "deep"];
+
+  await rm(DIST, { recursive: true, force: true });
+  for (const name of only) await buildVariant(name, manifest);
+
+  console.log(`  source : ${SRC}`);
+  console.log(`  output : ${DIST}`);
+  console.log(`  upload the standard zip at https://chrome.google.com/webstore/devconsole`);
+  console.log(`  (list the deep zip as a separate item — its debugger permission needs its own justification)`);
+}
+
+// Only run as a CLI; tests import the helpers directly.
+if (process.argv[1] && process.argv[1].endsWith("build.mjs")) {
+  main().catch((err) => {
+    console.error(`✗ build failed: ${err.message}`);
+    process.exit(1);
+  });
+}

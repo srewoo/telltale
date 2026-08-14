@@ -18,6 +18,11 @@ export default defineConfig({
       reporter: ["text", "text-summary", "html", "lcov"],
       reportsDirectory: "coverage",
       include: ["extension/src/**/*.js", "extension/ui/*.js"],
+      // interceptor.template.js is build INPUT, never loaded at runtime — its
+      // generated twin (interceptor.js) is what the tests exercise, and
+      // gen-interceptor.test.js proves the two agree. Counting both would
+      // double-count the same logic and report the source as dead.
+      exclude: ["extension/src/interceptor.template.js"],
       // Gate aligned with the repo engineering standard. Achieved ~96% lines /
       // 87% functions; branches sit ~77% because the remaining branches are
       // fail-open `catch` paths and the XHR load path that need a live network

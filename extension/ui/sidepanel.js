@@ -59,7 +59,8 @@ document.querySelectorAll(".tab").forEach((t) => t.onclick = () => showView(t.da
 function showView(v) {
   document.querySelectorAll(".view").forEach((x) => x.classList.remove("active"));
   $("view-" + v)?.classList.add("active");
-  const tabFor = { drift: "drift", endpoints: "endpoints", stores: "stores", diff: "drift", export: "endpoints" };
+  const tabFor = { drift: "drift", endpoints: "endpoints", stores: "stores", diff: "drift",
+    export: "endpoints", spec: "stores" };
   document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", t.dataset.view === tabFor[v]));
 }
 
@@ -90,6 +91,19 @@ function render() {
   $("driftBadge").hidden = open === 0;
   $("driftBadge").textContent = open;
   $("bnEvict").classList.toggle("show", state.stats.persisted === false && state.endpoints.length > 0);
+
+  // Durability banners (§12). Eviction outranks a quota warning: one already
+  // happened, the other is a forecast.
+  const lost = state.stats.eviction?.lost === true;
+  const level = state.stats.health?.level;
+  $("bnLost").classList.toggle("show", lost);
+  $("bnQuota").classList.toggle("show", !lost && (level === "warn" || level === "critical"));
+  if (!lost && level) {
+    $("quotaTtl").textContent = level === "critical"
+      ? `Storage is ${Math.round((state.stats.health.ratio || 0) * 100)}% full.`
+      : "Storage is filling up.";
+  }
+  $("restoreBtn").disabled = !state.stats.eviction?.hasBackup;
 }
 
 function renderNoOrigin() {
@@ -127,8 +141,17 @@ function renderEndpoints() {
     const row = el("div", "ep-row");
     row.style.opacity = e.status === "rare" ? ".6" : "1";
     const meth = e.kind === "graphql" ? "GQL" : (e.method || "");
+    // REST rows show the normalized path (+ the query shape that keys it);
+    // GraphQL/WebSocket/gRPC rows are already self-describing in their label.
+    const name = e.kind === "rest" || !e.kind
+      ? `${e.path}${e.query ? `?${e.query}` : ""}`
+      : e.label;
+    const tags = [
+      e.pinned ? `<span class="pin" title="Baseline pinned">📌</span>` : "",
+      e.hasRequestSchema ? `<span class="pin" title="Request body schema learned">⇢</span>` : "",
+    ].join("");
     row.innerHTML = `<span class="meth">${esc(meth)}</span>
-      <span class="path">${esc(e.kind === "graphql" ? e.label : e.path)}</span>
+      <span class="path">${esc(name)}${tags}</span>
       <span class="pct">${e.status === "rare" ? "rare" : e.confidence + "%"}</span>
       <span class="minibar"><i style="width:${e.confidence}%"></i></span>`;
     row.onclick = () => openExport(e);
@@ -154,21 +177,40 @@ function renderEndpoints() {
     v.appendChild(row);
   } else {
     const uc = state.stats.uncaptured || 0;
+    const deep = state.capture?.deepCaptureAvailable;
     const warn = el("div", "cap-warn");
+    const what = `service workers, SSE, streaming${uc > 0 ? "" : ", WebSocket"}`;
     warn.innerHTML = uc > 0
-      ? `⚠ ${uc} request${uc === 1 ? "" : "s"} not captured (service workers, SSE, streaming) — enable Deep Capture ▸`
-      : "⚠ Some requests (service workers, SSE, streaming) need Deep Capture ▸";
-    warn.onclick = enableTier2;
+      ? `⚠ ${uc} request${uc === 1 ? "" : "s"} not captured (${what}) — ${deep ? "enable Deep Capture ▸" : "covered by the Telltale Deep build"}`
+      : `⚠ Some requests (${what}) need Deep Capture${deep ? " ▸" : " — available in the Telltale Deep build"}`;
+    if (deep) warn.onclick = enableTier2;
+    else warn.style.cursor = "default";
     v.appendChild(warn);
+  }
+
+  // An enabled origin with no live host grant captures nothing — say so loudly
+  // rather than showing a healthy-looking "capturing" state.
+  if (state.policy.enabled && state.capture && !state.capture.hostGranted) {
+    const box = el("div", "cap-warn");
+    box.style.marginTop = "10px";
+    box.innerHTML = "⚠ Access to this site was revoked — grant it again to resume capture ▸";
+    box.onclick = () => setEnabled(true);
+    v.appendChild(box);
   }
 }
 
 async function enableTier2() {
   if (!state?.origin) return;
-  // "debugger" is a required permission (Chrome forbids it as optional).
-  if (!state.policy.enabled) await send({ type: "tt:setEnabled", origin: state.origin, enabled: true });
-  await send({ type: "tt:setTier2", origin: state.origin, enabled: true });
-  toast("Deep capture enabled — Chrome shows a debugging banner.");
+  // Chrome forbids `debugger` in optional_permissions, so it cannot be granted at
+  // runtime — Deep Capture ships as its own build instead of bloating the
+  // install prompt for everyone who will never use it.
+  if (!state.capture?.deepCaptureAvailable) {
+    toast("Deep Capture requires the separate “Telltale Deep” build.");
+    return;
+  }
+  if (!state.policy.enabled) await setEnabled(true);
+  const r = await send({ type: "tt:setTier2", origin: state.origin, enabled: true });
+  toast(r?.error || "Deep capture enabled — Chrome shows a debugging banner.");
   refresh();
 }
 
@@ -210,9 +252,18 @@ function renderDrift() {
     const card = el("div", `drift sev-${d.severity}`);
     const sevG = GLYPH[d.severity] || "•";
     const chg = CHG[d.type] || "·";
+    // Which contract was violated, and in which direction. "vs baseline" is the
+    // load-bearing label: it means the API left an APPROVED contract, not merely
+    // that it changed since we last looked.
+    const chips = [
+      d.vs === "baseline"
+        ? `<span class="vs">vs ${d.baselineSource === "spec" ? "spec" : "baseline"}</span>` : "",
+      d.side === "request" ? `<span class="vs">request</span>` : "",
+      (d.count || 1) > 1 ? `<span class="vs">×${d.count}</span>` : "",
+    ].join("");
     card.innerHTML = `
       <div class="top"><span class="glyph ${d.severity}">${sevG}</span>
-        <span class="ep">${esc(d.label)}</span><span class="time">${ago(d.ts)}</span><span class="chev">▸</span></div>
+        <span class="ep">${esc(d.label)}</span>${chips}<span class="time">${ago(d.ts)}</span><span class="chev">▸</span></div>
       <div class="summary"><span class="chg">${chg}</span> ${esc((SUMMARY[d.type] || ((e) => e.type))(d))}</div>
       <div class="ctx"><span>${d.confidence ? "conf " + d.confidence + "% · " : ""}seen ${d.seen}×</span>
         <span class="acts"><button class="btn sm share">↗</button><button class="btn sm noise">✓ noise</button></span></div>`;
@@ -276,13 +327,16 @@ function renderLeaf(name, val, cls) {
 }
 
 // ---------- export ----------
-let exportSig = null, exportFmt = "ts";
+let exportSig = null, exportFmt = "ts", exportWhich = "response";
 async function openExport(ep) {
-  exportSig = ep; exportFmt = "ts";
+  exportSig = ep; exportFmt = "ts"; exportWhich = "response";
   const v = $("view-export");
   v.innerHTML = `
     <div class="diff-hdr"><button class="back">‹</button>
       <span style="font-weight:500">Export — <span class="mono" style="font-size:12px">${esc(ep.label)}</span></span></div>
+    ${ep.hasRequestSchema ? `<div class="seg" id="sideseg" style="margin-bottom:6px">
+      <button data-w="response" aria-selected="true">Response</button>
+      <button data-w="request">Request body</button></div>` : ""}
     <div class="seg" id="fmtseg">
       <button data-f="ts" aria-selected="true">TypeScript</button>
       <button data-f="zod">Zod</button>
@@ -293,7 +347,12 @@ async function openExport(ep) {
     <div class="diff-acts" style="margin-top:12px">
       <button class="btn primary" id="copyBtn">⧉ Copy</button>
       <button class="btn" id="dlBtn">⤓ Download</button>
-      <button class="btn" id="tlBtn">🕑 Timeline</button></div>
+      <button class="btn" id="tlBtn">🕑 Timeline</button>
+      <button class="btn" id="pinBtn">${ep.pinned ? "📌 Unpin baseline" : "📌 Pin as baseline"}</button>
+      ${ep.pinned ? `<button class="btn" id="bdiffBtn">⇄ Baseline diff</button>` : ""}</div>
+    <div class="note" style="margin-top:10px">${ep.pinned
+      ? "This endpoint has an approved contract. Drift is measured against it, so a breaking deploy can't become the new normal."
+      : "Pinning freezes today's contract as approved. The learned schema keeps updating; the baseline doesn't."}</div>
     <div class="note" style="margin-top:14px">Sensitivity for this endpoint
       <span style="display:inline-flex;gap:8px;margin-left:6px;align-items:center">
         presence <input id="sPres" type="number" min="50" max="100" step="1" value="90" style="width:54px;text-align:center" class="mono">%
@@ -301,6 +360,13 @@ async function openExport(ep) {
         <button class="btn sm" id="sApply">Apply</button></span></div>`;
   v.querySelector(".back").onclick = () => showView("endpoints");
   v.querySelectorAll("#fmtseg button").forEach((b) => b.onclick = () => loadExport(b.dataset.f, b));
+  v.querySelectorAll("#sideseg button").forEach((b) => b.onclick = () => {
+    exportWhich = b.dataset.w;
+    v.querySelectorAll("#sideseg button").forEach((x) => x.setAttribute("aria-selected", x === b));
+    loadExport(exportFmt, v.querySelector(`#fmtseg [data-f="${exportFmt}"]`));
+  });
+  v.querySelector("#pinBtn").onclick = () => togglePin(ep);
+  v.querySelector("#bdiffBtn") && (v.querySelector("#bdiffBtn").onclick = () => openBaselineDiff(ep));
   v.querySelector("#copyBtn").onclick = () => navigator.clipboard.writeText($("exportcode").textContent).then(() => toast("Copied to clipboard"));
   v.querySelector("#dlBtn").onclick = downloadExport;
   v.querySelector("#tlBtn").onclick = () => openTimeline(ep);
@@ -316,8 +382,45 @@ async function openExport(ep) {
 async function loadExport(fmt, btn) {
   exportFmt = fmt;
   document.querySelectorAll("#fmtseg button").forEach((b) => b.setAttribute("aria-selected", b === btn));
-  const r = await send({ type: "tt:export", signatureId: exportSig.id, format: fmt });
+  const r = await send({ type: "tt:export", signatureId: exportSig.id, format: fmt, which: exportWhich });
   $("exportcode").textContent = (r && r.code) || "// nothing to export";
+}
+
+// ---------- baselines (F14) ----------
+async function togglePin(ep) {
+  if (ep.pinned) {
+    await send({ type: "tt:unpinBaseline", signatureId: ep.id });
+    toast("Baseline removed — drift is measured against the learned schema again.");
+  } else {
+    const r = await send({ type: "tt:pinBaseline", signatureId: ep.id });
+    if (r?.error) return toast(r.error);
+    toast(`Baseline pinned from ${r.baseline.observations} samples.`);
+  }
+  await refresh();
+  const fresh = state.endpoints.find((e) => e.id === ep.id);
+  if (fresh) openExport(fresh);
+}
+
+async function openBaselineDiff(ep) {
+  const r = await send({ type: "tt:baselineDiff", signatureId: ep.id });
+  const v = $("view-diff");
+  if (r?.error) { v.innerHTML = `<div class="note">${esc(r.error)}</div>`; showView("diff"); return; }
+  const when = new Date(r.ts).toLocaleString();
+  const rows = [
+    ...r.divergences.map((d) => ({ ...d, where: "response" })),
+    ...(r.requestDivergences || []).map((d) => ({ ...d, where: "request" })),
+  ].map((d) => `<div class="ep-row" style="cursor:default">
+      <span class="meth">${d.where === "request" ? "⇢" : "⇠"}</span>
+      <span class="path">${esc(String(d.path).replace(/^\$\.?/, "") || "$")}
+        <span class="vs">${esc(d.kind.replace(/_/g, " "))}</span></span>
+      <span class="pct mono" style="min-width:auto">${esc(d.baseline)} → ${esc(d.current)}</span></div>`).join("");
+  v.innerHTML = `<div class="diff-hdr"><button class="back">‹</button>
+      <span style="font-weight:500">Baseline diff — <span class="mono" style="font-size:12px">${esc(r.label)}</span></span></div>
+    <div class="note" style="margin-bottom:10px">Approved ${r.source === "spec" ? "from imported spec" : `from ${r.observations} samples`} · ${esc(when)}.
+      Left = approved contract, right = what traffic looks like now.</div>
+    ${rows || '<div class="note">✓ The learned contract still matches the approved one.</div>'}`;
+  v.querySelector(".back").onclick = () => openExport(ep);
+  showView("diff");
 }
 function downloadExport() {
   const ext = { ts: "ts", zod: "ts", json: "json", oas: "json" }[exportFmt];
@@ -357,13 +460,18 @@ function renderStores() {
   v.innerHTML = `
     <h2 style="font-size:15px;font-weight:500;margin-bottom:8px">What Telltale stores</h2>
     <div class="note" style="margin-bottom:12px">Everything below is on this device only. No network egress.</div>`;
+  const h = s.health || {};
+  const pct = h.quota ? `${usedMB} · ${Math.round((h.ratio || 0) * 100)}% of quota` : usedMB;
+  const backupAge = h.lastBackupAt ? ago(h.lastBackupAt) + " ago" : "never";
   const rows = [
     ["Redaction mode", state.policy.redaction === "shapes" ? "shapes-only" : "values", "ok"],
     ["Stored values", state.policy.redaction === "shapes" ? "none" : "captured", state.policy.redaction === "shapes" ? "ok" : ""],
     ["Endpoints learned", String(s.endpoints), ""],
+    ["Baselines pinned", String(s.baselines || 0), s.baselines ? "ok" : ""],
     ["Samples observed", String(s.samples), ""],
     ["Drift events", String(state.drifts.length), ""],
-    ["Storage used", usedMB, ""],
+    ["Storage used", pct, h.level === "ok" ? "" : "warn"],
+    ["Last auto-backup", backupAge, h.lastBackupAt ? "ok" : "warn"],
     ["Persistent storage", s.persisted ? "granted ✓" : "not granted", s.persisted ? "ok" : "warn"],
   ];
   for (const [k, val, flag] of rows) {
@@ -376,8 +484,104 @@ function renderStores() {
   const oas = el("button", "btn", "⤓ All as OpenAPI"); oas.onclick = () => bulkExport("oas");
   const tsm = el("button", "btn", "⤓ All as TS module"); tsm.onclick = () => bulkExport("ts");
   const exp = el("button", "btn", "⤓ Backup JSON"); exp.onclick = exportBackup;
+  const bak = el("button", "btn", "⤓ Back up now"); bak.onclick = makeBackup;
+  const rst = el("button", "btn", "⤒ Restore"); rst.onclick = restoreBackup;
   const forget = el("button", "btn danger", "Forget this origin"); forget.onclick = forgetOrigin;
-  acts.append(oas, tsm, exp, forget); v.appendChild(acts);
+  acts.append(oas, tsm, exp, bak, rst, forget); v.appendChild(acts);
+
+  // ---- spec conformance (F15) ----
+  const sp = el("div"); sp.style.marginTop = "20px";
+  sp.innerHTML = `<h2 style="font-size:15px;font-weight:500;margin-bottom:6px">Compare against your spec</h2>
+    <div class="note" style="margin-bottom:10px">${state.spec
+      ? `Imported ${esc(state.spec.title || "OpenAPI document")} · ${state.spec.endpoints} declared endpoints · ${ago(state.spec.importedAt)} ago.`
+      : "Import your team's OpenAPI 3.x JSON to see where the published spec and real traffic disagree."}</div>`;
+  const sacts = el("div"); sacts.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+  const imp = el("button", "btn", state.spec ? "⤒ Re-import spec" : "⤒ Import OpenAPI JSON");
+  imp.onclick = () => $("specFile").click();
+  sacts.appendChild(imp);
+  if (state.spec) {
+    const rep = el("button", "btn primary", "⇄ Conformance report"); rep.onclick = openSpecReport;
+    const pin = el("button", "btn", "📌 Adopt spec as baselines"); pin.onclick = pinSpecBaselines;
+    const fgt = el("button", "btn danger", "Remove spec");
+    fgt.onclick = async () => { await send({ type: "tt:forgetSpec", origin: state.origin }); toast("Spec removed"); refresh(); };
+    sacts.append(rep, pin, fgt);
+  }
+  sp.appendChild(sacts); v.appendChild(sp);
+}
+
+// ---------- spec import + conformance (F15) ----------
+$("specFile").onchange = async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file || !state?.origin) return;
+  let text;
+  try { text = await file.text(); } catch { return toast("Couldn't read that file."); }
+  const r = await send({ type: "tt:importSpec", origin: state.origin, text });
+  if (r?.error) return toast(r.error);
+  toast(`Imported ${r.endpoints} declared endpoints${r.warnings?.length ? ` · ${r.warnings.length} skipped` : ""}`);
+  await refresh();
+  openSpecReport();
+};
+
+async function openSpecReport() {
+  const r = await send({ type: "tt:specReport", origin: state.origin });
+  const v = $("view-spec");
+  if (r?.error) { v.innerHTML = `<div class="note">${esc(r.error)}</div>`; showView("spec"); return; }
+  const s = r.summary;
+  const sect = (title, items) => items.length
+    ? `<div class="grp">${title}</div>${items.join("")}` : "";
+
+  const diverging = r.matched.filter((m) => m.divergences.length).map((m) =>
+    `<div class="ep-row" style="cursor:default;align-items:flex-start">
+      <span class="meth">≠</span>
+      <span class="path">${esc(m.label)}
+        ${m.divergences.map((d) => `<div class="note" style="margin-top:3px">
+          <span class="vs">${esc(d.kind.replace(/_/g, " "))}</span>
+          <span class="mono">${esc(String(d.path).replace(/^\$\.?/, "") || "$")}</span>
+          — spec says <b>${esc(d.spec)}</b>, traffic says <b>${esc(d.observed)}</b></div>`).join("")}
+      </span></div>`);
+  const undocumented = r.onlyInTraffic.map((o) =>
+    `<div class="ep-row" style="cursor:default"><span class="meth">+</span>
+      <span class="path">${esc(o.label)}</span>
+      <span class="pct" style="min-width:auto">not in spec</span></div>`);
+  const unimplemented = r.onlyInSpec.map((o) =>
+    `<div class="ep-row" style="cursor:default"><span class="meth">−</span>
+      <span class="path">${esc(o.label)}</span>
+      <span class="pct" style="min-width:auto">never observed</span></div>`);
+
+  v.innerHTML = `<div class="diff-hdr"><button class="back">‹</button>
+      <span style="font-weight:500">Spec conformance — <span class="mono" style="font-size:12px">${esc(r.title || "OpenAPI")}</span></span></div>
+    <div class="note" style="margin-bottom:12px">
+      ${s.conforming} conforming · ${s.diverging} diverging · ${s.undocumented} undocumented · ${s.unimplemented} never observed.
+      ${r.skipped?.length ? `<br>${r.skipped.length} non-REST endpoint${r.skipped.length === 1 ? "" : "s"} (GraphQL/WebSocket/gRPC) can't be described by an OpenAPI path item.` : ""}
+    </div>
+    ${sect("Spec and traffic disagree", diverging)}
+    ${sect("In traffic, not in the spec", undocumented)}
+    ${sect("In the spec, never observed", unimplemented)}
+    ${!diverging.length && !undocumented.length && !unimplemented.length
+      ? '<div class="note">✓ Traffic matches the published spec.</div>' : ""}`;
+  v.querySelector(".back").onclick = () => showView("stores");
+  showView("spec");
+}
+
+async function pinSpecBaselines() {
+  const r = await send({ type: "tt:pinSpecBaselines", origin: state.origin });
+  if (r?.error) return toast(r.error);
+  toast(`Adopted the spec as the approved contract for ${r.pinned} endpoint${r.pinned === 1 ? "" : "s"}.`);
+  refresh();
+}
+
+// ---------- backup / restore (§12) ----------
+async function makeBackup() {
+  const r = await send({ type: "tt:makeBackup" });
+  toast(r?.ok ? `Backed up ${r.endpoints} endpoints${r.slim ? " (schemas only — drift history dropped to fit)" : ""}` : "Backup failed");
+  refresh();
+}
+async function restoreBackup() {
+  const r = await send({ type: "tt:restoreBackup" });
+  if (r?.error) return toast(r.error);
+  toast(`Restored ${r.restored} endpoint${r.restored === 1 ? "" : "s"}${r.skipped ? ` · ${r.skipped} already present` : ""}`);
+  refresh();
 }
 
 function renderFooter() {
@@ -396,7 +600,22 @@ function openDoc(page) {
 }
 
 // ---------- actions ----------
-async function setEnabled(on) { await send({ type: "tt:setEnabled", origin: state.origin, enabled: on }); refresh(); }
+// Nothing is declared for `<all_urls>`, so enabling an origin means asking for
+// that one origin's host permission — and Chrome only honours the request inside
+// a user gesture, which is why it runs here rather than in the worker.
+async function setEnabled(on) {
+  if (on && !state.capture?.hostGranted) {
+    let granted = false;
+    try { granted = await chrome.permissions.request({ origins: [`${state.origin}/*`] }); } catch { /* denied */ }
+    if (!granted) { toast("Site access declined — Telltale can't watch this site."); return; }
+    await send({ type: "tt:syncInjection" });
+  }
+  const r = await send({ type: "tt:setEnabled", origin: state.origin, enabled: on });
+  await refresh();
+  // Registration takes effect on the next navigation, and the interceptor has to
+  // beat the page's own scripts — so this reload is required, not cosmetic.
+  if (r?.needsReload) toast("Reload this tab to start capturing.");
+}
 $("pause").onclick = () => setEnabled(!state.policy.enabled);
 $("watchBtn").onclick = () => state?.origin && setEnabled(true);
 $("persistBtn") && ($("persistBtn").onclick = async () => {
@@ -408,6 +627,8 @@ $("persistBtn") && ($("persistBtn").onclick = async () => {
   refresh();
 });
 $("backupBtn") && ($("backupBtn").onclick = () => exportBackup());
+$("quotaBackupBtn") && ($("quotaBackupBtn").onclick = () => makeBackup());
+$("restoreBtn") && ($("restoreBtn").onclick = () => restoreBackup());
 
 async function markNoise(d, card) {
   const eventKey = `${d.type}|${d.path}`;
@@ -433,7 +654,11 @@ async function bulkExport(format) {
   toast(`Exported ${state.endpoints.length} endpoints`);
 }
 async function exportBackup() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  // A real restorable snapshot (schemas, origins, baselines), not the panel's
+  // view model — this file is the answer to "IndexedDB is the only copy".
+  const r = await send({ type: "tt:exportSnapshot" });
+  const payload = r?.snapshot || state;
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   a.download = `telltale-${state.origin.replace(/[^a-z0-9]/gi, "_")}.json`; a.click(); URL.revokeObjectURL(a.href);
 }

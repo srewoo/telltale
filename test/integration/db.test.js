@@ -18,7 +18,7 @@ describe("db open + CRUD", () => {
   it("should open the database and create all object stores", async () => {
     const handle = await db.open();
     expect([...handle.objectStoreNames].sort()).toEqual(
-      ["drifts", "meta", "origins", "signatures", "suppressions"],
+      ["baselines", "drifts", "meta", "origins", "signatures", "specs", "suppressions"],
     );
   });
 

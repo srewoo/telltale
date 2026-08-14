@@ -5,8 +5,8 @@ import { mount, settle } from "../helpers/dom.js";
 const MODULE = "../../extension/ui/options.js";
 
 const ORIGINS = [
-  { origin: "https://prod.example.com", enabled: true, denied: false, redaction: "shapes", env: "prod", endpoints: 4 },
-  { origin: "https://staging.example.com", enabled: false, denied: false, redaction: "values", env: "staging", endpoints: 2 },
+  { origin: "https://prod.example.com", enabled: true, denied: false, redaction: "shapes", env: "prod", endpoints: 4, hostGranted: true, registered: true },
+  { origin: "https://staging.example.com", enabled: false, denied: false, redaction: "values", env: "staging", endpoints: 2, hostGranted: true, registered: false },
 ];
 
 function chromeWith(responder, calls, storage) {

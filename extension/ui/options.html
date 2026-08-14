@@ -54,9 +54,38 @@
     </div>
 
     <div class="opt-sec">
+      <h3>Endpoint identity</h3>
+      <div class="desc">Query parameters listed here have their <em>values</em> folded into the endpoint signature, because they select
+        <em>what</em> is returned rather than which slice of it — <span class="mono" style="font-size:11px">/search?type=user</span> and
+        <span class="mono" style="font-size:11px">?type=order</span> are two contracts, not one. Every other parameter contributes its
+        name only, so <span class="mono" style="font-size:11px">?page=2</span> never explodes into its own endpoint.</div>
+      <div class="opt-row"><div><div class="lbl">Discriminator parameters</div><div class="sub">Comma-separated</div></div>
+        <input class="tinput" id="discriminators" style="width:260px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11px"></div>
+      <div class="muted">Changing this re-keys future observations; endpoints already learned under the old key stay until you forget the origin.</div>
+    </div>
+
+    <div class="opt-sec">
+      <h3>Durability</h3>
+      <div class="desc">Telltale is local-first, so the browser's IndexedDB is the <em>only</em> copy of a learned contract.
+        An automatic backup is written to extension storage — a separate store that survives an IndexedDB eviction.</div>
+      <div class="opt-row"><div><div class="lbl">Automatic daily backup</div><div class="sub">Written opportunistically while capturing</div></div>
+        <button class="switch" id="autoBackupSw"></button></div>
+      <div class="opt-row"><div><div class="lbl" id="storageLbl">Storage</div><div class="sub" id="backupLbl">…</div></div>
+        <div style="display:flex;gap:7px">
+          <button class="btn sm" id="backupNowBtn">Back up now</button>
+          <button class="btn sm" id="restoreNowBtn">Restore</button>
+        </div></div>
+      <div id="storageWarn" class="muted"></div>
+      <div id="storageStatus" class="muted"></div>
+    </div>
+
+    <div class="opt-sec">
       <h3>Origins</h3>
-      <div class="desc">Sites Telltale has learned. Capture is per-origin opt-in (allowlist). Block an origin to deny capture even if enabled.</div>
+      <div class="desc">Sites Telltale has learned. Telltale requests access to <em>one origin at a time</em>, when you enable it —
+        nothing is granted at install, and no content script is registered for any site you haven't opted into.
+        Block an origin to deny capture even if enabled; Forget also hands back the site access.</div>
       <div class="opt-row"><input class="tinput" id="addOrigin" placeholder="https://api.example.com" style="width:240px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11.5px"><button class="btn sm" id="addBtn">Add to allowlist</button></div>
+      <div id="addWarn" class="muted"></div>
       <div id="originList"><div class="muted">Loading…</div></div>
     </div>
 

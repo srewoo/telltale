@@ -3,7 +3,7 @@
 // and the per-tab side-panel state machine. All state round-trips to IndexedDB
 // because MV3 workers are ephemeral.
 import * as db from "./lib/db.js";
-import { signatureFor, shapeKey } from "./lib/signature.js";
+import { signatureFor, shapeKey, setDiscriminators, getDiscriminators } from "./lib/signature.js";
 import { observe, CONF, fieldFirstSeen } from "./lib/inference.js";
 import { detectDrift, detectNewFields } from "./lib/drift.js";
 import { exportAs, exportBulk } from "./lib/export.js";
@@ -11,13 +11,22 @@ import { diffEnvironments } from "./lib/envdiff.js";
 import { inferEnv } from "./lib/signature.js";
 import { redactShape, redactPII } from "./lib/shape.js";
 import * as tier2 from "./lib/tier2.js";
+import { makeBaseline, driftVsBaseline, baselineDivergences, SOURCE } from "./lib/baseline.js";
+import { parseSpec, diffSpecAgainstTraffic, specKey } from "./lib/spec.js";
+import * as backup from "./lib/backup.js";
+import * as inject from "./lib/inject.js";
 
 const panelOpen = new Map(); // tabId -> bool (manual open-state machine, F7)
 
 // Register CDP event listeners at module top so Network events can wake the
 // ephemeral worker. handleObs is the single inference entrypoint for both tiers.
-tier2.setupTier2({ onObservation: handleObs });
+// redactionFor lets Tier-2 strip values before they ever reach the queue.
+tier2.setupTier2({ onObservation: handleObs, redactionFor: redactionModeFor });
 loadThresholds(); // re-apply tuned thresholds on every worker spin-up
+
+async function redactionModeFor(origin) {
+  return (await getPolicy(origin)).redaction || "shapes";
+}
 
 chrome.runtime.onInstalled.addListener(async () => {
   // No global panel: side_panel has no default_path and the action opens a
@@ -25,16 +34,46 @@ chrome.runtime.onInstalled.addListener(async () => {
   try { await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }); } catch {}
   await db.ensurePersisted();
   await loadThresholds();
+  await syncInjection();
   await syncTier2();
+  await backup.evictionCheck(Date.now());
 });
-chrome.runtime.onStartup.addListener(async () => { await loadThresholds(); await syncTier2(); });
+chrome.runtime.onStartup.addListener(async () => {
+  await loadThresholds();
+  await syncInjection();
+  await syncTier2();
+  // Cheapest possible moment to notice the store was wiped, and the only one
+  // that happens without user interaction.
+  const ev = await backup.evictionCheck(Date.now());
+  if (ev.lost) notifyEviction(ev);
+});
 
 // Confidence thresholds are tunable (6.3). Stored globally and applied by
 // mutating the shared CONF object the inference/drift modules read at call time.
+// Query-param discriminators (6.1) load the same way.
 async function loadThresholds() {
-  const { ttPresence, ttMinObs } = await chrome.storage.local.get(["ttPresence", "ttMinObs"]);
+  const { ttPresence, ttMinObs, ttDiscriminators } =
+    await chrome.storage.local.get(["ttPresence", "ttMinObs", "ttDiscriminators"]);
   if (typeof ttPresence === "number") CONF.presence = ttPresence;
   if (typeof ttMinObs === "number") CONF.minObs = ttMinObs;
+  if (Array.isArray(ttDiscriminators)) setDiscriminators(ttDiscriminators);
+}
+
+// A host permission can be revoked (or granted) from chrome://extensions
+// without going through our UI, so registrations follow the permission state
+// rather than assuming our own record is authoritative.
+chrome.permissions?.onAdded?.addListener(() => { syncInjection(); });
+chrome.permissions?.onRemoved?.addListener(() => { syncInjection(); });
+
+function notifyEviction(ev) {
+  chrome.notifications?.create?.({
+    type: "basic", iconUrl: "icons/icon128.png",
+    title: "Telltale — learned contracts were lost",
+    message: ev.hasBackup
+      ? `Browser storage was cleared (${ev.was} endpoints). A backup from ${new Date(ev.backupAt).toLocaleDateString()} can be restored from Options.`
+      : `Browser storage was cleared (${ev.was} endpoints). No backup was available.`,
+    priority: 2,
+  }, () => void chrome.runtime.lastError);
 }
 
 const hostOf = (origin) => { try { return new URL(origin).host; } catch { return origin; } };
@@ -46,6 +85,24 @@ async function getPolicy(origin) {
   return { enabled: !!rec.enabled && !rec.denied, redaction: rec.redaction || "shapes",
     tier2: !!rec.tier2, denied: !!rec.denied };
 }
+
+// Origins that should have capture scripts registered right now.
+async function enabledOrigins() {
+  const all = await db.all("origins");
+  return all.filter((o) => o.enabled && !o.denied).map((o) => o.origin);
+}
+
+// Keep registered content scripts in step with the enabled set. Cheap and
+// idempotent, so it runs after every policy or permission change.
+async function syncInjection() {
+  try { return await inject.reconcile(await enabledOrigins()); }
+  catch { return null; }
+}
+
+// Deep Capture (Tier-2) only exists in the separate "Telltale Deep" build, which
+// is the only one that carries the `debugger` permission. The standard build
+// hides the control rather than offering something it cannot do.
+const deepCaptureAvailable = () => !!chrome.debugger;
 
 // ---------------- observation pipeline (off-hot-path, batched) ----------------
 // Observations are queued and drained in batches so inference + IndexedDB writes
@@ -94,8 +151,13 @@ async function drainQueue() {
       touchedOrigins.add(origin);
       continue;
     }
-    if (policy.redaction === "shapes") redactShape(obs.shape);
-    else if (piiOn) redactPII(obs.shape, null);            // values mode + PII redaction
+    if (policy.redaction === "shapes") {
+      redactShape(obs.shape);
+      if (obs.reqShape) redactShape(obs.reqShape);
+    } else if (piiOn) {
+      redactPII(obs.shape, null);                          // values mode + PII redaction
+      if (obs.reqShape) redactPII(obs.reqShape, null);
+    }
     const host = hostOf(origin);
     const sig = signatureFor(obs, host);
     const key = sig.id;
@@ -118,51 +180,86 @@ async function drainQueue() {
     await updateBadgeForOrigin(origin, await unseenCounts(origin));
     chrome.runtime.sendMessage({ type: "tt:update", origin }).catch(() => {});
   }
+  // Durability housekeeping: both calls are self-throttled, so running them on
+  // the drain path costs nothing and needs no `alarms` permission.
+  if (touchedOrigins.size) {
+    try { await backup.maybeAutoBackup(Date.now()); } catch { /* never block capture */ }
+  }
 }
 
 async function processGroup(origin, host, sig, items) {
   let rec = await db.get("signatures", sig.id);
   if (!rec) {
     rec = { id: sig.id, origin, label: sig.label, kind: sig.kind, method: sig.method,
-      path: sig.path, statusClass: sig.statusClass, schema: null,
+      path: sig.path, query: sig.query, ws: sig.ws, statusClass: sig.statusClass, schema: null,
       firstSeen: items[0].ts, lastSeen: items[0].ts, sampleSkip: 0 };
   }
   const suppressed = await loadSuppressions(sig.id);
-  const dedup = new Map();   // type|path -> event (collapse repeats within a batch)
+  const dedup = new Map();   // side|vs|type|path -> event (collapse within a batch)
   // Per-endpoint threshold override (6.3), falling back to the global CONF.
   const conf = rec.thresholds ? { ...CONF, ...rec.thresholds } : CONF;
+  // The approved contract, if one is pinned (F14). Unlike rec.schema it never
+  // absorbs observations, so a breaking deploy can't quietly become the new
+  // normal — drift against it keeps firing until someone fixes or re-pins.
+  const baseline = await db.get("baselines", sig.id).catch(() => null);
+  const add = (e) => {
+    const key = `${e.side || "response"}|${e.vs || "learned"}|${e.type}|${e.path}`;
+    if (suppressed.has(`${e.type}|${e.path}`)) return;
+    if (!dedup.has(key)) dedup.set(key, e);
+  };
 
   for (const obs of items) {
     // Drift is checked on EVERY observation (cheap, in-memory) regardless of
     // saturation — this is the reservoir guarantee.
     if (rec.schema && rec.schema.observations >= 1) {
-      for (const e of [...detectDrift(rec.schema, obs.shape, conf), ...detectNewFields(rec.schema, obs.shape)]) {
-        if (suppressed.has(`${e.type}|${e.path}`)) continue;
-        const k = `${e.type}|${e.path}`;
-        if (!dedup.has(k)) dedup.set(k, e);
+      for (const e of [...detectDrift(rec.schema, obs.shape, conf), ...detectNewFields(rec.schema, obs.shape)]) add(e);
+    }
+    if (baseline) for (const e of driftVsBaseline(baseline, obs.shape, conf)) add(e);
+
+    // Request-side drift (B4): same taxonomy, tagged `side: "request"`. A field
+    // vanishing from OUR request is a client-side change, not a server break, so
+    // it doesn't deserve the same severity as a response field disappearing.
+    if (obs.reqShape) {
+      if (rec.reqSchema && rec.reqSchema.observations >= 1) {
+        for (const e of [...detectDrift(rec.reqSchema, obs.reqShape, conf), ...detectNewFields(rec.reqSchema, obs.reqShape)]) {
+          add({ ...e, side: "request", severity: e.type === "field_disappeared" ? "medium" : e.severity });
+        }
+      }
+      if (baseline?.reqSchema) {
+        for (const e of driftVsBaseline({ ...baseline, schema: baseline.reqSchema }, obs.reqShape, conf)) {
+          add({ ...e, side: "request" });
+        }
       }
     }
+
     // Merge: always while learning; SAMPLED once saturated to cap write cost.
     const saturated = rec.schema && rec.schema.observations >= SATURATE_OBS;
     if (!saturated) {
       rec.schema = observe(rec.schema, obs.shape, obs.ts);
+      if (obs.reqShape) rec.reqSchema = observe(rec.reqSchema, obs.reqShape, obs.ts);
     } else {
       rec.sampleSkip = (rec.sampleSkip || 0) + 1;
-      if (rec.sampleSkip % SAMPLE_RATE === 0) rec.schema = observe(rec.schema, obs.shape, obs.ts);
+      if (rec.sampleSkip % SAMPLE_RATE === 0) {
+        rec.schema = observe(rec.schema, obs.shape, obs.ts);
+        if (obs.reqShape) rec.reqSchema = observe(rec.reqSchema, obs.reqShape, obs.ts);
+      }
     }
     rec.lastSeen = obs.ts;
   }
 
   // Status-code drift once per group (representative obs).
   const statusEvent = await trackStatus(items[items.length - 1], host, sig);
-  if (statusEvent && !suppressed.has(`${statusEvent.type}|${statusEvent.path}`)) {
-    dedup.set(`${statusEvent.type}|${statusEvent.path}`, statusEvent);
-  }
+  if (statusEvent) add(statusEvent);
 
   await db.put("signatures", rec);
   const events = [...dedup.values()];
   if (events.length) await recordDrifts(origin, sig, events, items[items.length - 1].ts);
 }
+
+// Identity of a drift finding: same field, same violation, same contract it
+// violated, same direction.
+const driftKey = (d) =>
+  `${d.side || "response"}|${d.vs || "learned"}|${d.type}|${d.path}|${d.after ?? ""}`;
 
 async function loadSuppressions(signatureId) {
   const all = await db.all("suppressions");
@@ -188,16 +285,34 @@ async function trackStatus(obs, host, sig) {
 }
 
 async function recordDrifts(origin, sig, events, ts) {
+  // Persistent de-duplication. Within a batch `dedup` collapses repeats, but a
+  // violation that keeps recurring across batches would insert a new row every
+  // time — and a pinned baseline never absorbs the change, so that would be
+  // every single response, forever. One open row per distinct violation, with a
+  // recurrence count, is the honest representation.
+  const open = (await db.allByIndex("drifts", "signatureId", sig.id)).filter((d) => !d.acknowledged);
+  const byKey = new Map(open.map((d) => [driftKey(d), d]));
+  const fresh = [];
   for (const e of events) {
-    await db.put("drifts", { origin, signatureId: sig.id, label: sig.label,
-      ...e, ts, acknowledged: false });
+    const existing = byKey.get(driftKey(e));
+    if (existing) {
+      existing.count = (existing.count || 1) + 1;
+      existing.ts = ts;
+      await db.put("drifts", existing);
+      continue;
+    }
+    const row = { origin, signatureId: sig.id, label: sig.label, ...e, ts, count: 1, acknowledged: false };
+    await db.put("drifts", row);
+    fresh.push(e);
   }
+  // Only a genuinely new violation is worth interrupting someone for.
+  if (!fresh.length) return;
   // Notification severity floor (off | medium | high). Default: high only.
   const { notifyFloor = "high" } = await chrome.storage.local.get("notifyFloor");
   if (notifyFloor !== "off") {
     const order = { low: 0, medium: 1, high: 2 };
     const floor = order[notifyFloor] ?? 2;
-    const top = events.filter((e) => (order[e.severity] ?? 0) >= floor)
+    const top = fresh.filter((e) => (order[e.severity] ?? 0) >= floor)
       .sort((a, b) => (order[b.severity] ?? 0) - (order[a.severity] ?? 0))[0];
     if (top) notifyHigh(sig, top);
   }
@@ -304,25 +419,38 @@ async function panelData(tabId) {
   const drifts = (await db.allByIndex("drifts", "origin", origin))
     .sort((a, b) => b.ts - a.ts).slice(0, 200);
   const quota = await db.quota();
+  const baselines = await db.allByIndex("baselines", "origin", origin).catch(() => []);
+  const baselineIds = new Set(baselines.map((b) => b.id));
+  const spec = await db.get("specs", origin).catch(() => null);
+  const health = await backup.storageHealth();
+  const eviction = await backup.evictionCheck(Date.now());
   // unlimitedStorage exempts the extension's IndexedDB from eviction, which is
   // more reliable than navigator.storage.persist() for an extension origin.
   let persisted = await navigator.storage?.persisted?.().catch(() => false);
   if (!persisted) { try { persisted = await chrome.permissions.contains({ permissions: ["unlimitedStorage"] }); } catch {} }
+  const hostGranted = await inject.hasHostPermission(origin);
+  const registered = (await inject.registeredKeys()).has(inject.keyFor(origin));
   return {
     origin, policy,
+    // Capture needs BOTH the stored policy and a live host grant. Reporting them
+    // separately is what lets the panel say "grant access" instead of showing an
+    // enabled toggle that captures nothing.
+    capture: { hostGranted, registered, deepCaptureAvailable: deepCaptureAvailable() },
     tier2Attached: tier2.isAttached(tabId),
-    endpoints: sigs.map(summarizeSig).sort((a, b) => b.lastSeen - a.lastSeen),
+    endpoints: sigs.map((s) => summarizeSig(s, baselineIds)).sort((a, b) => b.lastSeen - a.lastSeen),
     drifts,
+    spec: spec ? { importedAt: spec.importedAt, title: spec.title, endpoints: spec.endpoints?.length || 0 } : null,
     stats: {
       endpoints: sigs.length,
       samples: sigs.reduce((n, s) => n + (s.schema?.observations || 0), 0),
       uncaptured: (await db.get("meta", `uc|${origin}`))?.count || 0,
-      persisted, quota,
+      baselines: baselines.length,
+      persisted, quota, health, eviction,
     },
   };
 }
 
-function summarizeSig(rec) {
+function summarizeSig(rec, baselineIds) {
   const obs = rec.schema?.observations || 0;
   const root = rec.schema?.root;
   let confident = 0, fields = 0;
@@ -335,7 +463,8 @@ function summarizeSig(rec) {
   }
   const ratio = fields ? confident / fields : (obs >= CONF.minObs ? 1 : obs / CONF.minObs);
   return { id: rec.id, label: rec.label, kind: rec.kind, method: rec.method,
-    path: rec.path, observations: obs, lastSeen: rec.lastSeen,
+    path: rec.path, query: rec.query, observations: obs, lastSeen: rec.lastSeen,
+    hasRequestSchema: !!rec.reqSchema, pinned: !!baselineIds?.has(rec.id),
     confidence: Math.round(Math.min(1, ratio) * 100),
     status: obs < 3 ? "rare" : obs < CONF.minObs ? "building" : "ready" };
 }
@@ -370,11 +499,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await db.put("origins", rec);
           await db.ensurePersisted();
           notifyContent(msg.origin, await getPolicy(msg.origin));
+          // Register/unregister capture for exactly this origin. The host
+          // permission itself must have been requested UI-side from the user's
+          // gesture; if it wasn't granted we say so instead of silently
+          // pretending capture is on.
+          await syncInjection();
           await syncTier2();
-          return sendResponse({ ok: true });
+          const granted = await inject.hasHostPermission(msg.origin);
+          return sendResponse({ ok: true, hostGranted: granted,
+            needsReload: !!msg.enabled && granted });
         }
         case "tt:setTier2": {
-          // Permission ("debugger") is requested UI-side from a user gesture.
+          // Only the "Telltale Deep" build carries the `debugger` permission.
+          if (!deepCaptureAvailable()) {
+            return sendResponse({ error: "Deep Capture needs the Telltale Deep build (this build has no debugger access)." });
+          }
           const rec = (await db.get("origins", msg.origin)) || { origin: msg.origin, enabled: false, redaction: "shapes" };
           rec.tier2 = !!msg.enabled;
           await db.put("origins", rec);
@@ -389,7 +528,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           rec.enabled = true; rec.denied = false;
           await db.put("origins", rec);
           notifyContent(origin, await getPolicy(origin));
-          return sendResponse({ ok: true });
+          await syncInjection();
+          return sendResponse({ ok: true, hostGranted: await inject.hasHostPermission(origin) });
         }
         case "tt:setBlocked": {
           // Denylist: a blocked origin never captures, even if enabled.
@@ -397,6 +537,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           rec.denied = !!msg.blocked;
           await db.put("origins", rec);
           notifyContent(msg.origin, await getPolicy(msg.origin));
+          await syncInjection();
           await syncTier2();
           return sendResponse({ ok: true });
         }
@@ -442,8 +583,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case "tt:export": {
           const rec = await db.get("signatures", msg.signatureId);
-          if (!rec || !rec.schema) return sendResponse({ code: "// not learned yet" });
-          return sendResponse({ code: exportAs(msg.format, rec.schema, rec) });
+          if (!rec) return sendResponse({ code: "// not learned yet" });
+          // `which: "request"` exports the inferred REQUEST body type (B4) —
+          // just as useful as the response type when writing a client.
+          const schema = msg.which === "request" ? rec.reqSchema : rec.schema;
+          if (!schema) return sendResponse({ code: msg.which === "request"
+            ? "// no JSON request body observed for this endpoint" : "// not learned yet" });
+          const label = msg.which === "request" ? { ...rec, label: `${rec.label} Request` } : rec;
+          return sendResponse({ code: exportAs(msg.format, schema, label) });
         }
         case "tt:schema": {
           const rec = await db.get("signatures", msg.signatureId);
@@ -496,13 +643,154 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const sigs = await db.all("signatures");
           const byOrigin = {};
           for (const s of sigs) byOrigin[s.origin] = (byOrigin[s.origin] || 0) + 1;
-          return sendResponse({ origins: origins.map((o) =>
-            ({ ...o, endpoints: byOrigin[o.origin] || 0, env: o.env || inferEnv(o.origin) })) });
+          const keys = await inject.registeredKeys();
+          const rows = [];
+          for (const o of origins) {
+            rows.push({ ...o, endpoints: byOrigin[o.origin] || 0, env: o.env || inferEnv(o.origin),
+              hostGranted: await inject.hasHostPermission(o.origin),
+              registered: keys.has(inject.keyFor(o.origin)) });
+          }
+          return sendResponse({ origins: rows, deepCaptureAvailable: deepCaptureAvailable() });
         }
+        // ---- F14: pinned baselines ----
+        case "tt:pinBaseline": {
+          const rec = await db.get("signatures", msg.signatureId);
+          if (!rec || !rec.schema) return sendResponse({ error: "nothing learned yet" });
+          const b = makeBaseline(rec, SOURCE.pinned, Date.now());
+          await db.put("baselines", b);
+          return sendResponse({ ok: true, baseline: { source: b.source, ts: b.ts, observations: b.observations } });
+        }
+        case "tt:unpinBaseline": {
+          await db.del("baselines", msg.signatureId);
+          return sendResponse({ ok: true });
+        }
+        case "tt:baselineDiff": {
+          // "How far have we drifted since we approved this?" — independent of
+          // any single response.
+          const rec = await db.get("signatures", msg.signatureId);
+          const b = await db.get("baselines", msg.signatureId);
+          if (!rec || !b) return sendResponse({ error: "no baseline pinned" });
+          return sendResponse({
+            label: rec.label, source: b.source, ts: b.ts, observations: b.observations,
+            divergences: baselineDivergences(b, rec),
+            requestDivergences: b.reqSchema && rec.reqSchema
+              ? baselineDivergences({ ...b, schema: b.reqSchema }, { ...rec, schema: rec.reqSchema })
+              : [],
+          });
+        }
+        case "tt:listBaselines": {
+          const list = await db.allByIndex("baselines", "origin", msg.origin);
+          return sendResponse({ baselines: list.map((b) =>
+            ({ id: b.id, label: b.label, source: b.source, ts: b.ts, observations: b.observations })) });
+        }
+
+        // ---- F15: OpenAPI spec import + conformance ----
+        case "tt:importSpec": {
+          let parsed;
+          try { parsed = parseSpec(msg.text); }
+          catch (e) { return sendResponse({ error: e.message }); }
+          await db.put("specs", {
+            origin: msg.origin, importedAt: Date.now(),
+            title: parsed.info?.title || null, version: parsed.info?.version || null,
+            endpoints: parsed.endpoints, warnings: parsed.warnings,
+          });
+          return sendResponse({ ok: true, endpoints: parsed.endpoints.length,
+            warnings: parsed.warnings, title: parsed.info?.title || null });
+        }
+        case "tt:specReport": {
+          const spec = await db.get("specs", msg.origin);
+          if (!spec) return sendResponse({ error: "no spec imported for this origin" });
+          const recs = await db.allByIndex("signatures", "origin", msg.origin);
+          const report = diffSpecAgainstTraffic(spec.endpoints, recs);
+          return sendResponse({ ...report, importedAt: spec.importedAt, title: spec.title, warnings: spec.warnings });
+        }
+        case "tt:forgetSpec": {
+          await db.del("specs", msg.origin);
+          return sendResponse({ ok: true });
+        }
+        case "tt:pinSpecBaselines": {
+          // Adopt the declared contract as the approved baseline for every
+          // endpoint the spec describes. This is the strongest version of the
+          // feature: from here on, drift means "diverged from the spec", and no
+          // amount of observed traffic can move that bar.
+          const spec = await db.get("specs", msg.origin);
+          if (!spec) return sendResponse({ error: "no spec imported" });
+          const recs = await db.allByIndex("signatures", "origin", msg.origin);
+          const byKey = new Map(recs.filter((r) => !r.kind || r.kind === "rest")
+            .map((r) => [specKey(r.method, r.path, r.statusClass), r]));
+          let pinned = 0;
+          for (const ep of spec.endpoints) {
+            const rec = byKey.get(specKey(ep.method, ep.normalizedPath, ep.statusClass));
+            if (!rec) continue;
+            await db.put("baselines", makeBaseline(
+              { ...rec, schema: ep.schema, reqSchema: ep.reqSchema }, SOURCE.spec, Date.now(),
+              { specTitle: spec.title || null, pathTemplate: ep.pathTemplate }));
+            pinned++;
+          }
+          return sendResponse({ ok: true, pinned, declared: spec.endpoints.length });
+        }
+
+        // ---- §12: storage durability ----
+        case "tt:storageHealth": {
+          const health = await backup.storageHealth();
+          const eviction = await backup.evictionCheck(Date.now());
+          const latest = await backup.readBackup("latest");
+          return sendResponse({ ...health, eviction,
+            backup: latest ? { ts: latest.ts, endpoints: latest.signatures?.length || 0, slim: !!latest.slim } : null });
+        }
+        case "tt:makeBackup":
+          return sendResponse(await backup.writeBackup(Date.now()));
+        case "tt:restoreBackup": {
+          const snap = msg.snapshot || await backup.readBackup(msg.which || "latest");
+          if (!snap) return sendResponse({ error: "no backup available" });
+          try { return sendResponse({ ok: true, ...(await backup.restore(snap, { overwrite: !!msg.overwrite })) }); }
+          catch (e) { return sendResponse({ error: e.message }); }
+        }
+        case "tt:exportSnapshot":
+          return sendResponse({ snapshot: await backup.snapshot(Date.now(), !!msg.slim) });
+        case "tt:setDiscriminators": {
+          // Query params whose VALUES split an endpoint into separate contracts.
+          const list = Array.isArray(msg.list) ? msg.list : [];
+          setDiscriminators(list);
+          await chrome.storage.local.set({ ttDiscriminators: getDiscriminators() });
+          return sendResponse({ ok: true, list: getDiscriminators() });
+        }
+        case "tt:getDiscriminators":
+          return sendResponse({ list: getDiscriminators() });
+
+        // ---- least-privilege capture ----
+        case "tt:captureState": {
+          // Used by every UI surface before it offers to enable an origin.
+          const granted = msg.origin ? await inject.hasHostPermission(msg.origin) : false;
+          return sendResponse({
+            hostGranted: granted,
+            registered: msg.origin ? (await inject.registeredKeys()).has(inject.keyFor(msg.origin)) : false,
+            deepCaptureAvailable: deepCaptureAvailable(),
+            supported: inject.available(),
+          });
+        }
+        case "tt:syncInjection":
+          // Called by the UI right after a permission prompt resolves, since the
+          // grant happens in the UI's gesture and the worker learns of it here.
+          return sendResponse({ ok: true, ...(await syncInjection()) });
+        case "tt:revokeHost": {
+          await inject.unregisterFor(msg.origin);
+          const removed = await inject.removeHostPermission(msg.origin);
+          return sendResponse({ ok: true, removed });
+        }
+
         case "tt:forget":
           await db.forgetOrigin(msg.origin);
           await db.del("meta", `uc|${msg.origin}`);
+          // Deliberate deletion, not eviction — reset the tripwire so forgetting
+          // the last origin doesn't raise a data-loss alarm.
+          await backup.noteIntentionalClear(Date.now());
           notifyContent(msg.origin, { enabled: false, redaction: "shapes" });
+          // Forgetting an origin means giving back its access, not just deleting
+          // the rows. Pausing keeps the grant so resuming needs no new prompt.
+          await inject.unregisterFor(msg.origin);
+          await inject.removeHostPermission(msg.origin);
+          await syncInjection();
           return sendResponse({ ok: true });
         default:
           return sendResponse({ error: "unknown" });

@@ -8,6 +8,7 @@ function panelState(over = {}) {
   return {
     origin: "https://app.example.com",
     policy: { enabled: true, redaction: "shapes", tier2: false },
+    capture: { hostGranted: true, registered: true, deepCaptureAvailable: true },
     tier2Attached: false,
     endpoints: [
       { id: "sig1", label: "GET /users/{id}", kind: "rest", method: "GET", path: "/users/{id}", observations: 12, lastSeen: 200, confidence: 90, status: "ready" },

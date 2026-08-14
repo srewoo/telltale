@@ -145,3 +145,11 @@ body{background:var(--bg);color:var(--text);
 .switch.off{background:var(--border-strong)}
 .switch::after{content:"";position:absolute;width:15px;height:15px;border-radius:999px;background:#fff;top:2px;right:2px;transition:.15s}
 .switch.off::after{right:auto;left:2px}
+
+/* Contract-provenance chips: which contract a finding violated (learned vs
+   approved baseline vs imported spec), request-vs-response direction, and
+   recurrence count. Small, low-contrast — they qualify a row, never lead it. */
+.vs{display:inline-block;font:500 10px/1.6 "Inter Tight",sans-serif;letter-spacing:.3px;
+  padding:0 5px;margin-left:6px;border-radius:4px;background:var(--surface);
+  border:1px solid var(--border);color:var(--text-muted);vertical-align:middle;white-space:nowrap}
+.ep-row .pin{margin-left:6px;font-size:10px;opacity:.75}

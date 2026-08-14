@@ -159,3 +159,169 @@ describe("SSE capture", () => {
     expect(observations.filter((o) => o.obs.sse)).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// v1.1 Tier-2 paths: WebSocket frames, gRPC-web bodies, request-body shapes,
+// and the redaction guard that used to be wired to nothing.
+// ---------------------------------------------------------------------------
+const ORIGIN = "https://app.example.com";
+
+describe("WebSocket frames over CDP", () => {
+  async function socket(tabId, url = "wss://app.example.com/feed", requestId = "ws1") {
+    await tier2.attach(tabId, ORIGIN);
+    await chrome.debugger.onEvent._emit({ tabId }, "Network.webSocketCreated", { requestId, url });
+    return requestId;
+  }
+
+  it("should capture an inbound frame keyed by message type", async () => {
+    const id = await socket(20);
+    await chrome.debugger.onEvent._emit({ tabId: 20 }, "Network.webSocketFrameReceived",
+      { requestId: id, response: { payloadData: JSON.stringify({ type: "tick", px: 1.5 }) } });
+    expect(observations).toHaveLength(1);
+    expect(observations[0].obs.ws).toMatchObject({ path: "/feed", dir: "in", msgType: "type:tick" });
+    expect(observations[0].obs.shape.children.px.type).toBe("number");
+  });
+
+  it("should capture an outbound frame", async () => {
+    const id = await socket(21);
+    await chrome.debugger.onEvent._emit({ tabId: 21 }, "Network.webSocketFrameSent",
+      { requestId: id, response: { payloadData: JSON.stringify({ op: "sub" }) } });
+    expect(observations[0].obs.ws).toMatchObject({ dir: "out", msgType: "op:sub" });
+  });
+
+  it("should ignore frames from an unknown socket, other origins, and non-JSON payloads", async () => {
+    await tier2.attach(22, ORIGIN);
+    await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketFrameReceived",
+      { requestId: "unknown", response: { payloadData: "{}" } });
+    expect(observations).toHaveLength(0);
+
+    await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketCreated",
+      { requestId: "other", url: "wss://evil.example.net/x" });
+    await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketFrameReceived",
+      { requestId: "other", response: { payloadData: "{}" } });
+    expect(observations).toHaveLength(0);
+
+    const id = await socket(22, "wss://app.example.com/f2", "ws2");
+    for (const payload of ["ping", "", "not json {", undefined]) {
+      await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketFrameReceived",
+        { requestId: id, response: { payloadData: payload } });
+    }
+    expect(observations).toHaveLength(0);
+  });
+
+  it("should forget a socket when it closes", async () => {
+    const id = await socket(23);
+    await chrome.debugger.onEvent._emit({ tabId: 23 }, "Network.webSocketClosed", { requestId: id });
+    await chrome.debugger.onEvent._emit({ tabId: 23 }, "Network.webSocketFrameReceived",
+      { requestId: id, response: { payloadData: "{}" } });
+    expect(observations).toHaveLength(0);
+  });
+});
+
+describe("gRPC-web over CDP", () => {
+  const frame = (p) => { const n = p.length; return [0, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, ...p]; };
+  const proto = [0x08, 0x2a, 0x12, 0x03, 0x41, 0x64, 0x61];   // field1 varint 42, field2 string "Ada"
+
+  it("should decode a base64 protobuf body into field-number shapes", async () => {
+    await tier2.attach(30, ORIGIN);
+    withBody(Buffer.from(Uint8Array.from(frame(proto))).toString("base64"), true);
+    await fireRequest(30, { url: `${ORIGIN}/pkg.Users/Get`, mimeType: "application/grpc-web+proto", requestId: "g1" });
+    const obs = observations[0].obs;
+    expect(obs.grpc).toMatchObject({ path: "/pkg.Users/Get", frames: 1 });
+    expect(obs.shape.children["1"]).toMatchObject({ type: "number", int: true });
+    expect(obs.shape.children["2"]).toMatchObject({ type: "string" });
+  });
+
+  it("should decode a grpc-web+json body", async () => {
+    await tier2.attach(31, ORIGIN);
+    const body = [...new TextEncoder().encode(JSON.stringify({ id: 1 }))];
+    withBody(Buffer.from(Uint8Array.from(frame(body))).toString("base64"), true);
+    await fireRequest(31, { url: `${ORIGIN}/s.S/M`, mimeType: "application/grpc-web+json", requestId: "g2" });
+    expect(observations[0].obs.shape.children.id.type).toBe("number");
+  });
+
+  it("should flag an undecodable gRPC body rather than invent a shape", async () => {
+    await tier2.attach(32, ORIGIN);
+    withBody(Buffer.from(Uint8Array.from([0, 0, 0, 0, 99])).toString("base64"), true);
+    await fireRequest(32, { url: `${ORIGIN}/s.S/M`, mimeType: "application/grpc-web+proto", requestId: "g3" });
+    expect(observations[0].obs.parseError).toBe(true);
+  });
+
+  it("should skip a gRPC response whose body cannot be fetched", async () => {
+    await tier2.attach(33, ORIGIN);
+    chrome.debugger.sendCommand = vi.fn((t, m, p, cb) => {
+      if (m === "Network.getResponseBody") { chrome.runtime.lastError = { message: "gone" }; cb(); chrome.runtime.lastError = null; return; }
+      cb({});
+    });
+    await fireRequest(33, { url: `${ORIGIN}/s.S/M`, mimeType: "application/grpc-web+proto", requestId: "g4" });
+    expect(observations).toHaveLength(0);
+  });
+});
+
+describe("request-body shapes over CDP", () => {
+  it("should infer a shape from postData", async () => {
+    await tier2.attach(40, ORIGIN);
+    withBody(JSON.stringify({ ok: true }));
+    await fireRequest(40, { url: `${ORIGIN}/api/orders`, postData: JSON.stringify({ sku: "A1", qty: 2 }), requestId: "p1" });
+    expect(observations[0].obs.reqShape.children.qty).toMatchObject({ type: "number", int: true });
+  });
+
+  it("should attach no request shape to a non-JSON body", async () => {
+    await tier2.attach(41, ORIGIN);
+    withBody(JSON.stringify({ ok: true }));
+    await fireRequest(41, { url: `${ORIGIN}/api/orders`, postData: "a=1&b=2", requestId: "p2" });
+    expect(observations[0].obs.reqShape).toBeUndefined();
+  });
+});
+
+describe("redaction guard", () => {
+  // This path was previously dead: setupTier2 was called without redactionFor,
+  // so the guard never ran. These tests hold it wired.
+  it("should strip values from both directions in shapes-only mode", async () => {
+    tier2.setupTier2({
+      onObservation: (origin, obs) => observations.push({ origin, obs }),
+      redactionFor: () => "shapes",
+    });
+    await tier2.attach(50, ORIGIN);
+    withBody(JSON.stringify({ name: "Ada", token: "secret" }));
+    await fireRequest(50, { url: `${ORIGIN}/api/me`, postData: JSON.stringify({ password: "hunter2" }), requestId: "s1" });
+    const obs = observations[0].obs;
+    expect(obs.shape.children.name.v).toBeUndefined();
+    expect(obs.shape.children.token.v).toBeUndefined();
+    expect(obs.reqShape.children.password.v).toBeUndefined();
+    expect(obs.shape.children.name.type).toBe("string");     // structure survives
+  });
+
+  it("should keep values in values mode", async () => {
+    tier2.setupTier2({
+      onObservation: (origin, obs) => observations.push({ origin, obs }),
+      redactionFor: () => "values",
+    });
+    await tier2.attach(51, ORIGIN);
+    withBody(JSON.stringify({ name: "Ada" }));
+    await fireRequest(51, { url: `${ORIGIN}/api/me`, requestId: "s2" });
+    expect(observations[0].obs.shape.children.name.v).toBe("Ada");
+  });
+
+  it("should await an async policy lookup", async () => {
+    tier2.setupTier2({
+      onObservation: (origin, obs) => observations.push({ origin, obs }),
+      redactionFor: async () => "shapes",
+    });
+    await tier2.attach(52, ORIGIN);
+    withBody(JSON.stringify({ name: "Ada" }));
+    await fireRequest(52, { url: `${ORIGIN}/api/me`, requestId: "s3" });
+    expect(observations[0].obs.shape.children.name.v).toBeUndefined();
+  });
+
+  it("should fail safe to shapes-only if the policy lookup throws", async () => {
+    tier2.setupTier2({
+      onObservation: (origin, obs) => observations.push({ origin, obs }),
+      redactionFor: () => { throw new Error("worker asleep"); },
+    });
+    await tier2.attach(53, ORIGIN);
+    withBody(JSON.stringify({ name: "Ada" }));
+    await fireRequest(53, { url: `${ORIGIN}/api/me`, requestId: "s4" });
+    expect(observations[0].obs.shape.children.name.v).toBeUndefined();
+  });
+});

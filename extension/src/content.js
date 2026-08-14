@@ -40,7 +40,11 @@
     if (!policy.enabled) return;                      // per-origin opt-in
     const obs = d.obs;
     if (!obs) return;
-    if (policy.redaction === "shapes" && obs.shape) redact(obs.shape);
+    if (policy.redaction === "shapes") {
+      // Both directions: a request body is at least as sensitive as a response.
+      if (obs.shape) redact(obs.shape);
+      if (obs.reqShape) redact(obs.reqShape);
+    }
     try { chrome.runtime.sendMessage({ type: "tt:obs", origin, obs }); }
     catch { /* worker asleep / context invalidated */ }
   });

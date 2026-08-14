@@ -1,7 +1,7 @@
 // Telltale — IndexedDB persistence (F6). The contract is the only copy of the
 // data, so this layer also versions the schema and exposes eviction signals.
 const DB_NAME = "telltale";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let _db = null;
 
@@ -21,6 +21,12 @@ export function open() {
         db.createObjectStore("origins", { keyPath: "origin" });
         db.createObjectStore("suppressions", { keyPath: "key" });
         db.createObjectStore("meta", { keyPath: "key" });
+      }
+      if (e.oldVersion < 2) {
+        // v2 — pinned baselines (F14) and imported specs (F15).
+        const base = db.createObjectStore("baselines", { keyPath: "id" });
+        base.createIndex("origin", "origin", { unique: false });
+        db.createObjectStore("specs", { keyPath: "origin" });
       }
     };
     req.onsuccess = () => { _db = req.result; resolve(_db); };
@@ -52,13 +58,17 @@ export function all(store) {
   return open().then((db) => req2promise(db.transaction(store).objectStore(store).getAll()));
 }
 
-// Delete every signature + drift for an origin ("forget this origin").
+// Delete every signature, drift, baseline and imported spec for an origin
+// ("forget this origin").
 export async function forgetOrigin(origin) {
   const sigs = await allByIndex("signatures", "origin", origin);
   const drifts = await allByIndex("drifts", "origin", origin);
+  const baselines = await allByIndex("baselines", "origin", origin).catch(() => []);
   await Promise.all([
     ...sigs.map((s) => del("signatures", s.id)),
     ...drifts.map((d) => del("drifts", d.id)),
+    ...baselines.map((b) => del("baselines", b.id)),
+    del("specs", origin),
     del("origins", origin),
   ]);
 }

@@ -8,6 +8,7 @@ function panelState(over = {}) {
   return {
     origin: "https://app.example.com",
     policy: { enabled: true, redaction: "shapes", tier2: false },
+    capture: { hostGranted: true, registered: true, deepCaptureAvailable: true },
     drifts: [
       { severity: "high", acknowledged: false },
       { severity: "medium", acknowledged: false },
