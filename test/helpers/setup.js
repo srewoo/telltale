@@ -26,8 +26,9 @@ if (typeof navigator !== "undefined") {
   }
 }
 
-// jsdom doesn't implement object URLs (used by download buttons).
-if (typeof URL !== "undefined" && typeof URL.createObjectURL !== "function") {
+// Object URLs (used by download buttons) are always faked: jsdom has none, and
+// vitest's own shim cannot read jsdom Blobs.
+if (typeof URL !== "undefined") {
   URL.createObjectURL = vi.fn(() => "blob:telltale");
   URL.revokeObjectURL = vi.fn();
 }

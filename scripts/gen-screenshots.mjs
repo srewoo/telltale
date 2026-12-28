@@ -100,7 +100,6 @@ function tabs(active, badge, epCount) {
 
 function driftCard(y, sev, label, summary, ctx) {
   const col = { high: D.hi, medium: D.md, low: D.lo }[sev];
-  const bg = { high: D.hiBg, medium: D.mdBg, low: D.loBg }[sev];
   const glyph = { high: "▲", medium: "◆", low: "•" }[sev];
   let s = rect(IX, y, PW - PAD * 2, 78, 12, D.surface, `stroke="${D.border}"`);
   s += rect(IX, y, 4, 78, 2, col);
@@ -138,7 +137,7 @@ function screenDrift() {
   p += driftCard(y, "high", "GET /users/{id}", "type changed · id   integer → string", { time: "2m", meta: "conf 95% · seen 142×" }); y += 90;
   p += driftCard(y, "high", "POST /orders", "field removed · total", { time: "5m", meta: "conf 91% · seen 88×" }); y += 90;
   p += driftCard(y, "medium", "GET /cart", "first null · coupon", { time: "12m", meta: "conf 90% · seen 60×" }); y += 90;
-  p += driftCard(y, "low", "GET /products", "new field · rating", { time: "18m", meta: "additive" }); y += 90;
+  p += driftCard(y, "low", "GET /products", "new field · rating", { time: "18m", meta: "additive" });
   return caption("Catch contract drift\nthe moment it lands", "Confidence-gated alerts — it won't cry wolf.",
     ["Filter the feed by priority", "Type change · field removed · first null", "One-click ‘mark as noise’ to tune it"]) + p;
 }

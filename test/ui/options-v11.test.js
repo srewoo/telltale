@@ -1,6 +1,6 @@
 // Options-page sections added in v1.1: query-param discriminators (endpoint
 // identity) and storage durability (auto-backup, quota, restore).
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { makeChrome } from "../helpers/chrome-mock.js";
 import { mount, settle } from "../helpers/dom.js";
 

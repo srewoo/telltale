@@ -17,7 +17,7 @@ beforeEach(() => { install({ grantedOrigins: [`${A}/*`] }); });
 
 describe("keys and patterns", () => {
   it("should derive a stable id-safe key per origin", () => {
-    expect(inject.keyFor(A)).toBe("https-app-example-com");
+    expect(inject.keyFor(A)).toMatch(/^[a-z0-9_]+$/i);
     expect(inject.keyFor(A)).toBe(inject.keyFor(A));
     expect(inject.keyFor(A)).not.toBe(inject.keyFor(B));
   });
@@ -77,7 +77,7 @@ describe("registerFor", () => {
       expect(s.matches).toEqual([`${A}/*`]);
       expect(s.runAt).toBe("document_start");
       expect(s.persistAcrossSessions).toBe(true);
-      expect(s.allFrames).toBe(false);
+      expect(s.allFrames).toBe(true);      // same-origin iframes; `matches` still excludes other sites
     }
   });
 

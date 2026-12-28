@@ -16,9 +16,9 @@
 <body>
   <div class="hdr">
     <div class="origin" id="origin"><span class="dot"></span><span class="nm mono" id="originName">—</span></div>
-    <button class="iconbtn" id="theme">◐</button>
+    <button type="button" class="iconbtn" id="theme" title="Toggle theme" aria-label="Toggle theme">◐</button>
   </div>
-  <div class="pp-pulse" id="pulse"></div>
+  <div class="pp-pulse" id="pulse" role="status"></div>
   <div class="pp-meta" id="meta">—</div>
   <div class="pp-acts" id="reload" hidden style="border-top:none;padding-top:0">
     <div class="pp-toggle" style="gap:8px">
@@ -28,9 +28,9 @@
   </div>
   <div class="pp-acts">
     <button class="btn primary" id="openPanel" style="justify-content:center">Open panel →</button>
-    <div class="pp-toggle"><span id="pauseLbl">⏸ Pause on this tab</span><button class="switch" id="enableSw"></button></div>
-    <div class="pp-toggle"><span>Redaction: shapes-only</span><button class="switch" id="redactSw"></button></div>
-    <div class="pp-toggle"><span title="Covers service workers, SSE & streaming. Shows Chrome's debugging banner.">Deep capture (CDP)</span><button class="switch off" id="tier2Sw"></button></div>
+    <div class="pp-toggle"><span id="pauseLbl">Capture on this site</span><button type="button" class="switch" id="enableSw" role="switch" aria-checked="true" aria-labelledby="pauseLbl"></button></div>
+    <div class="pp-toggle"><span id="redactLbl">Shapes only (keep no values)</span><button type="button" class="switch" id="redactSw" role="switch" aria-checked="true" aria-labelledby="redactLbl"></button></div>
+    <div class="pp-toggle"><span id="tier2Lbl" title="Covers service workers, web workers, SSE &amp; streaming. Shows Chrome's debugging banner.">Deep capture (CDP)</span><button type="button" class="switch off" id="tier2Sw" role="switch" aria-checked="false" aria-labelledby="tier2Lbl"></button></div>
     <div id="tier2Note" class="pp-meta" style="padding:0;color:var(--md-fg);display:none">⚠ Shows a “debugging this tab” banner · conflicts with open DevTools.</div>
   </div>
   <script type="module" src="popup.js"></script>

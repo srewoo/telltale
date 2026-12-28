@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { makeChrome } from "../helpers/chrome-mock.js";
 import { mount, settle } from "../helpers/dom.js";
 
@@ -32,7 +32,7 @@ function chromeWith(state, calls) {
 
 describe("popup render", () => {
   it("should render origin, drift pulse and meta", async () => {
-    let s = panelState();
+    const s = panelState();
     const chrome = chromeWith(() => s);
     await mount({ html: "popup.html", module: MODULE, chrome });
 

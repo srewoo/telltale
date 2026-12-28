@@ -2,7 +2,7 @@
 // Telltale build — produce Chrome Web Store-ready zips of the extension/ folder.
 // Validates the manifest, copies the shippable tree into dist/, and zips it.
 //
-// TWO VARIANTS ship, because `debugger` cannot be an optional permission and is
+// THREE VARIANTS. Two are for Chromium, because `debugger` cannot be an optional permission and is
 // far and away the scariest thing in the install prompt:
 //
 //   standard  — extension/manifest.json as committed. No `debugger`, no declared
@@ -11,17 +11,20 @@
 //   deep      — the same tree plus `debugger`, for engineers who need Tier-2
 //               (service-worker/SSE/streaming/opaque bodies, pre-injection
 //               sockets) and accept Chrome's debugging banner.
+//   firefox   — the standard tree with Firefox's sidebar and background-script
+//               manifest keys. Experimental.
 //
 // Usage:
-//   node scripts/build.mjs              # both variants
+//   node scripts/build.mjs              # all variants
 //   node scripts/build.mjs --standard   # standard only
 //   node scripts/build.mjs --deep       # deep only
+//   node scripts/build.mjs --firefox    # firefox only
 import { createWriteStream } from "node:fs";
 import { mkdir, rm, readFile, writeFile, cp, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import archiver from "archiver";
-import { generate, OUTPUT } from "./gen-interceptor.mjs";
+import { ZipArchive } from "archiver";
+import { staleArtifacts } from "./gen-interceptor.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(root, "extension");
@@ -30,13 +33,13 @@ const DIST = join(root, "dist");
 // Files/dirs that must never ship in the store package. The interceptor
 // TEMPLATE is build input, not shippable code — only the generated
 // interceptor.js belongs in the zip.
-const EXCLUDE = new Set(["test-fixture.html", "interceptor.template.js"]);
+const EXCLUDE = new Set(["test-fixture.html", "interceptor.template.js", "content.template.js", ".DS_Store"]);
 
 async function readManifest() {
   const raw = await readFile(join(SRC, "manifest.json"), "utf8");
   let manifest;
   try { manifest = JSON.parse(raw); }
-  catch (e) { throw new Error(`manifest.json is not valid JSON: ${e.message}`); }
+  catch (e) { throw new Error(`manifest.json is not valid JSON: ${e.message}`, { cause: e }); }
   for (const key of ["manifest_version", "name", "version"]) {
     if (manifest[key] == null) throw new Error(`manifest.json missing required key: ${key}`);
   }
@@ -64,7 +67,7 @@ async function validateAssets(manifest) {
 function zipDir(srcDir, outFile) {
   return new Promise((resolve, reject) => {
     const output = createWriteStream(outFile);
-    const archive = archiver("zip", { zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
     output.on("close", () => resolve(archive.pointer()));
     archive.on("warning", (err) => { if (err.code !== "ENOENT") reject(err); });
     archive.on("error", reject);
@@ -77,14 +80,27 @@ function zipDir(srcDir, outFile) {
 // Shipping a stale interceptor would ship shape logic that disagrees with the
 // worker's — the one divergence this codebase cannot tolerate.
 async function assertInterceptorFresh() {
-  const { code } = await generate();
-  const onDisk = await readFile(OUTPUT, "utf8").catch(() => null);
-  if (onDisk !== code) {
-    throw new Error("extension/src/interceptor.js is stale — run `npm run gen` before building.");
-  }
+  const stale = await staleArtifacts();
+  if (stale.length) throw new Error(`stale generated files — run \`npm run gen\` first:\n  - ${stale.map((a) => a.output).join("\n  - ")}`);
 }
 
-// The only difference between the two packages. Keeping it as a declarative
+// Firefox runs MV3 backgrounds as scripts and has a sidebar instead of a side
+// panel; everything else in the manifest is shared.
+function firefoxManifest(m) {
+  const { minimum_chrome_version: _min, options_page, background, permissions, ...rest } = m;
+  return {
+    ...rest,
+    permissions: permissions.filter((p) => p !== "sidePanel"),
+    background: { scripts: [background.service_worker], type: "module" },
+    options_ui: { page: options_page, open_in_tab: true },
+    sidebar_action: { default_title: "Telltale", default_panel: "ui/sidepanel.html", default_icon: m.icons, open_at_install: false },
+    browser_specific_settings: {
+      gecko: { id: "telltale@srewoo", strict_min_version: "140.0", data_collection_permissions: { required: ["none"] } },
+    },
+  };
+}
+
+// The only difference between the packages. Keeping it as a declarative
 // transform (rather than a second checked-in manifest) means the two can't drift.
 export const VARIANTS = {
   standard: {
@@ -103,6 +119,7 @@ export const VARIANTS = {
     }),
     note: "adds `debugger` for Tier-2 deep capture; shows Chrome's debugging banner",
   },
+  firefox: { dir: "extension-firefox", suffix: "-firefox", transform: firefoxManifest, note: "experimental Firefox build, no Deep Capture" },
 };
 
 export function assertVariantInvariants(manifest) {
@@ -158,7 +175,8 @@ async function main() {
 
   const only = process.argv.includes("--standard") ? ["standard"]
     : process.argv.includes("--deep") ? ["deep"]
-    : ["standard", "deep"];
+    : process.argv.includes("--firefox") ? ["firefox"]
+    : ["standard", "deep", "firefox"];
 
   await rm(DIST, { recursive: true, force: true });
   for (const name of only) await buildVariant(name, manifest);

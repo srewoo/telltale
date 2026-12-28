@@ -9,7 +9,7 @@ const sample = { id: 1, name: "a", tags: ["x"], nested: { deep: { v: true } } };
 
 describe("schema JSON round-trip", () => {
   it("should preserve distinctValues as a real Set through JSON", () => {
-    const schema = schemaFromRepeated(sample, 5);
+    const schema = schemaFromRepeated(sample, 1);     // values are dropped once they repeat
     const json = JSON.parse(JSON.stringify(schemaToJSON(schema)));
     const back = schemaFromJSON(json);
     expect(back.root.distinctValues).toBeInstanceOf(Set);
@@ -62,7 +62,6 @@ describe("cloneSchema", () => {
 
   it("should survive a missing structuredClone", async () => {
     const orig = globalThis.structuredClone;
-    // eslint-disable-next-line no-global-assign
     globalThis.structuredClone = undefined;
     try {
       const copy = cloneSchema(schemaFromRepeated(sample, 3));

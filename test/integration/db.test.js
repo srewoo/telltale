@@ -5,13 +5,13 @@ import * as db from "../../extension/src/lib/db.js";
 
 beforeAll(() => {
   // db.quota()/ensurePersisted() touch navigator.storage; node has no navigator.
-  globalThis.navigator = {
+  vi.stubGlobal("navigator", {
     storage: {
       persist: vi.fn().mockResolvedValue(true),
       persisted: vi.fn().mockResolvedValue(false),
       estimate: vi.fn().mockResolvedValue({ usage: 2048, quota: 1048576 }),
     },
-  };
+  });
 });
 
 describe("db open + CRUD", () => {

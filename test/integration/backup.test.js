@@ -17,11 +17,11 @@ let estimate = { usage: 1024, quota: 1048576 };
 beforeAll(async () => {
   // One DB connection for the file: deleting the database while the module holds
   // an open handle deadlocks fake-indexeddb, so tests clear stores instead.
-  globalThis.navigator = { storage: {
+  vi.stubGlobal("navigator", { storage: {
     persist: vi.fn().mockResolvedValue(true),
     persisted: vi.fn().mockResolvedValue(true),
     estimate: vi.fn(() => Promise.resolve(estimate)),
-  } };
+  } });
   db = await import("../../extension/src/lib/db.js");
   backup = await import("../../extension/src/lib/backup.js");
 });

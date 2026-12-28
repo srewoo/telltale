@@ -53,7 +53,7 @@
   <table>
     <tr><th>Tab</th><th>What's there</th></tr>
     <tr><td><b>Drift</b></td><td>The live feed of contract changes. Each item shows the endpoint, what changed, severity, and confidence. Click one for the before/after diff.</td></tr>
-    <tr><td><b>Endpoints</b></td><td>Every endpoint learned for this site, with a confidence bar. Click one to export its type or see its timeline.</td></tr>
+    <tr><td><b>Endpoints</b></td><td>Every endpoint learned for this site, with a confidence bar and typical response time. Search by path, method or status. Click one to export its type or see its timeline.</td></tr>
     <tr><td><b>Stores</b></td><td>Exactly what Telltale has stored for this site, plus export & forget controls.</td></tr>
   </table>
 
@@ -70,10 +70,13 @@
   <table>
     <tr><th>Glyph</th><th>Meaning</th><th>Typical severity</th></tr>
     <tr><td><span class="g high">▲ −</span></td><td>A stable field disappeared</td><td>High</td></tr>
-    <tr><td><span class="g med">◆ ~</span></td><td>A field's type changed (e.g. <code>int → string</code>)</td><td>High / Medium</td></tr>
+    <tr><td><span class="g med">◆ ~</span></td><td>A field's type changed (e.g. <code>int → string</code>)</td><td>High</td></tr>
     <tr><td><span class="g null">⌀</span></td><td>First-ever <code>null</code> on a field that was never null</td><td>Medium</td></tr>
     <tr><td><span class="g low">• +</span></td><td>A new field appeared (usually safe/additive)</td><td>Low / info</td></tr>
-    <tr><td><span class="g">⚑</span></td><td>Status code changed for the same request shape</td><td>Medium / High</td></tr>
+    <tr><td><span class="g">⚑</span></td><td>A new error status, a jump in the failure rate, or a <code>Deprecation</code>/<code>Sunset</code> header</td><td>Medium / High</td></tr>
+    <tr><td><span class="g">≠</span></td><td>An endpoint stopped returning JSON, or its API version header changed</td><td>High / Medium</td></tr>
+    <tr><td><span class="g">◔</span></td><td>Responses are 3× slower than usual (median of the last 10)</td><td>Medium</td></tr>
+    <tr><td><span class="g low">◇ ↕</span></td><td>A new enum value, or a number 100× larger than ever seen</td><td>Low / Medium</td></tr>
   </table>
 
   <h2>When an alert is noise</h2>
@@ -83,44 +86,35 @@
     <li><b>⊘ Always ignore this field</b> (in the diff) — marks a field volatile so it's never diffed again.</li>
   </ul>
 
-  <h2>Standard vs Deep capture (CDP)</h2>
-  <p>Telltale captures in two tiers. <b>Standard</b> (default) patches <code>fetch</code>/<code>XHR</code> in the page —
-  lightweight and invisible. <b>Deep capture</b> attaches Chrome's debugger (CDP) and observes <code>Network.*</code>
-  events instead, so it sees traffic the page patch structurally can't — widening what Telltale sees to match the full
-  Network tab.</p>
-
-  <h3>What enabling Deep capture gets you</h3>
+  <h2>Standard and Deep builds</h2>
+  <p>Telltale comes as two separate extensions. The <b>standard</b> build observes traffic from inside the page and is all most
+  sites need. The <b>Telltale Deep</b> build adds <b>Deep capture</b>, which uses Chrome's debugger to see traffic the page cannot.
+  It is separate because Chrome only grants debugger access at install time.</p>
   <table>
-    <tr><th>Traffic</th><th>Standard (fetch/XHR patch)</th><th>Deep capture (CDP)</th></tr>
-    <tr><td>Service-worker–served responses (PWAs, Workbox cache)</td><td>❌ missed (served from the SW, never hits page <code>fetch</code>)</td><td class="g add">✅</td></tr>
-    <tr><td>Server-Sent Events / <code>EventSource</code></td><td>❌</td><td class="g add">✅ (per-message JSON)</td></tr>
-    <tr><td>Streaming / <code>ReadableStream</code> bodies</td><td>⚠️ unreliable</td><td class="g add">✅</td></tr>
-    <tr><td>Responses opaque to the page (some cross-origin)</td><td>❌ body unreadable</td><td class="g add">✅</td></tr>
-    <tr><td>Plain <code>fetch</code>/XHR JSON</td><td class="g add">✅</td><td class="g add">✅</td></tr>
+    <tr><th>Traffic</th><th>Standard</th><th>Deep capture on</th></tr>
+    <tr><td><code>fetch</code> / XHR JSON, including other API hosts</td><td>Yes</td><td>Yes</td></tr>
+    <tr><td>Same-site iframes</td><td>Yes</td><td>Yes</td></tr>
+    <tr><td>WebSocket messages: JSON, MessagePack, protobuf</td><td>Yes</td><td>Yes</td></tr>
+    <tr><td>Requests made inside web workers</td><td>No, but counted</td><td>Yes (Chrome 125+)</td></tr>
+    <tr><td>Responses served by a service worker</td><td>Yes, when the page reads them</td><td>Yes</td></tr>
+    <tr><td>Service workers' own requests, server-sent events</td><td>No</td><td>Yes</td></tr>
+    <tr><td>Responses the page itself cannot read</td><td>No, but counted</td><td>Yes</td></tr>
   </table>
-  <p>Net effect: <b>fewer blind spots → more complete contracts and drift coverage.</b> The panel even nudges you
-  (<em>"N requests not captured — enable Deep Capture"</em>) when it detects traffic it can't read.</p>
-
-  <h3>The costs (why it's off by default)</h3>
-  <ul>
-    <li>Chrome shows a persistent <b>"Telltale started debugging this browser"</b> banner while it's active.</li>
-    <li>It <b>can't run alongside open DevTools</b> on the same tab (one debugger per tab) — Telltale backs off gracefully if DevTools is attached.</li>
-    <li>Slightly heavier than the lightweight page patch.</li>
-  </ul>
-
-  <h3>When to use it</h3>
-  <p><b>Turn it on</b> if the site is a PWA / uses a service worker, relies on SSE or streaming endpoints, or the panel
-  says requests are going uncaptured. <b>Leave it off</b> for a plain SPA hitting normal <code>fetch</code>/XHR JSON —
-  Standard already sees everything, with no banner. Enable it per-site from the popup or the panel's capture nudge.</p>
-  <p class="tip">Privacy is identical either way: Deep capture reads bodies <b>locally only</b>, shapes-only redaction
-  still applies, and nothing is ever transmitted. See the <a href="privacy.html">Privacy Policy</a>.</p>
+  <p>With Deep capture on, Chrome shows a <b>"Telltale started debugging this browser"</b> banner, and it cannot run while DevTools is
+  open on the same tab. Privacy is identical: bodies are read locally, shapes-only still applies, and nothing is transmitted.
+  See the <a href="privacy.html">Privacy Policy</a>.</p>
 
   <h2>Exporting your contract</h2>
   <ul>
-    <li><b>One endpoint</b> — click an endpoint → choose TypeScript, Zod, JSON Schema, or OpenAPI → Copy or Download. Every export is validated against the samples it was built from.</li>
+    <li><b>One endpoint</b> — click an endpoint → choose TypeScript, Zod, JSON Schema, or OpenAPI → Copy or Download. The type is inferred from the samples seen so far, so a field that never appeared is not in it.</li>
     <li><b>The whole site</b> — Stores tab → <b>All as OpenAPI</b> or <b>All as TS module</b>.</li>
     <li><b>Share a drift</b> — the <b>↗</b> button copies a drift as Markdown to paste into Slack or a PR.</li>
   </ul>
+
+  <h2>Comparing against your spec</h2>
+  <p>In <b>Stores</b>, import an OpenAPI 3.x or Swagger 2.0 file, JSON or YAML. The report lists where traffic and the spec disagree,
+  endpoints the spec does not mention, and endpoints never observed. <b>Adopt spec as baselines</b> makes the spec the standard that
+  drift is measured against.</p>
 
   <h2>Comparing environments</h2>
   <p>Tag origins as prod / staging / dev (auto-detected from the hostname) in <b>Options</b>, then use
@@ -131,7 +125,7 @@
   <h3>"Open panel" did nothing</h3>
   <p>Open the panel from the popup's <b>Open panel →</b> button (it must open from that click). Reload the page if it was open before the extension loaded.</p>
   <h3>Nothing is being captured</h3>
-  <p>Make sure capture is <b>on</b> for this site (popup), and that the site actually returns JSON. For service-worker / SSE / streaming APIs, enable <b>Deep capture</b>.</p>
+  <p>Make sure capture is <b>on</b> for this site (popup), and that the site actually returns JSON. After turning capture on, reload the tab. If the panel counts requests it could not capture, those need the Telltale Deep build.</p>
   <h3>Too many alerts</h3>
   <p>Mark a few as noise (it learns), raise the sensitivity thresholds, or mark churny fields volatile. Noise should fall as you correct it.</p>
   <h3>The storage warning</h3>

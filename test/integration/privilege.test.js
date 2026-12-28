@@ -88,11 +88,11 @@ describe("worker: per-origin registration", () => {
   const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
   beforeAll(async () => {
-    globalThis.navigator = { storage: {
+    vi.stubGlobal("navigator", { storage: {
       persist: vi.fn().mockResolvedValue(true),
       persisted: vi.fn().mockResolvedValue(true),
       estimate: vi.fn().mockResolvedValue({ usage: 1024, quota: 1048576 }),
-    } };
+    } });
     chrome = makeChrome({ tabs: [{ id: 1, url: `${ORIGIN}/page` }], storage: { ttAutoBackup: false } });
     vi.stubGlobal("chrome", chrome);
     await import("../../extension/src/background.js");
@@ -191,11 +191,11 @@ describe("worker: per-origin registration", () => {
 // ---------------------------------------------------------------------------
 describe("worker: Deep Capture availability", () => {
   it("should refuse Tier-2 in a build with no debugger permission", async () => {
-    globalThis.navigator = { storage: {
+    vi.stubGlobal("navigator", { storage: {
       persist: vi.fn().mockResolvedValue(true),
       persisted: vi.fn().mockResolvedValue(true),
       estimate: vi.fn().mockResolvedValue({ usage: 1, quota: 2 }),
-    } };
+    } });
     const chrome = makeChrome({ tabs: [{ id: 1, url: `${ORIGIN}/p` }], noDebugger: true, grantAll: true });
     vi.stubGlobal("chrome", chrome);
     vi.resetModules();

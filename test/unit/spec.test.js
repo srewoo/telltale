@@ -45,8 +45,8 @@ describe("parseSpec — document handling", () => {
     expect(() => parseSpec("openapi: 3.1.0\npaths: {}\n")).toThrow(/JSON/i);
   });
 
-  it("should reject Swagger 2.0, non-OpenAPI JSON, empty and malformed input", () => {
-    expect(() => parseSpec({ swagger: "2.0", paths: {} })).toThrow(/Swagger 2\.0/);
+  it("should reject Swagger 1.x, non-OpenAPI JSON, empty and malformed input", () => {
+    expect(() => parseSpec({ swagger: "1.2", paths: {} })).toThrow(/Unsupported Swagger/);
     expect(() => parseSpec({ paths: {} })).toThrow(/Not an OpenAPI/);
     expect(() => parseSpec("")).toThrow(/empty/i);
     expect(() => parseSpec("{oops")).toThrow(/not valid JSON/i);
@@ -177,13 +177,14 @@ describe("parseSpec — $ref, allOf, oneOf", () => {
     expect(isExpected(root.children.extra, root.seen)).toBe(true);
   });
 
-  it("should take the first branch of oneOf and record the alternation", () => {
+  it("should accept every branch of oneOf, requiring only what all branches require", () => {
     const r = parseSpec(doc({ "/u": { get: jsonRes({ oneOf: [
       { type: "object", required: ["a"], properties: { a: { type: "string" } } },
       { type: "object", required: ["b"], properties: { b: { type: "number" } } },
     ] }) } }));
     const root = r.endpoints[0].schema.root;
-    expect(root.children.a).toBeDefined();
+    expect(isExpected(root.children.a, root.seen)).toBe(false);
+    expect(isExpected(root.children.b, root.seen)).toBe(false);
     expect(root.declaredAlternatives).toBe(2);
   });
 

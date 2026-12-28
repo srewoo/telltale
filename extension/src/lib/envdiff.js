@@ -1,19 +1,34 @@
 // Telltale — cross-environment contract diff (F13). Given two accumulated
 // schemas for the same endpoint signature in different environments, report
 // where their inferred contracts diverge.
-import { dominantType, isNullable, isExpected, enumCandidate, presenceRatio } from "./inference.js";
+import { dominantType, knownTypes, isNullable, isExpected, enumCandidate, presenceRatio, objectCount } from "./inference.js";
+import { MAP_KEY } from "./shape.js";
 
-// Host-agnostic key so the same endpoint matches across environments.
+const ENV_TOKEN = /^(dev|develop|development|stg|stag|staging|qa|uat|test|preprod|prod|production|sandbox)\d*$/i;
+
+// "api.staging.acme.com" and "api.acme.com" play the same role in two
+// environments; "api.acme.com" and "cdn.acme.com" do not.
+export function hostRole(host) {
+  return String(host || "").split(".")
+    .map((label) => label.split("-").filter((t) => !ENV_TOKEN.test(t)).join("-"))
+    .filter(Boolean).join(".");
+}
+
+// Key that lets the same endpoint match across environments.
 export function matchKey(rec) {
-  if (rec.kind === "graphql") return `gql|${rec.label}|${rec.statusClass}`;
-  return `${rec.method}|${rec.path}|${rec.statusClass}`;
+  const at = rec.host ? `${hostRole(rec.host)}|` : "";
+  if (rec.kind === "graphql") return `gql|${at}${rec.op || rec.label}|${rec.statusClass}`;
+  if (rec.kind === "websocket" || rec.kind === "grpc") return `${rec.kind}|${at}${rec.op || rec.label}|${rec.statusClass}`;
+  return `${rec.method}|${at}${rec.path}${rec.query ? `?${rec.query}` : ""}|${rec.statusClass}`;
 }
 
 /**
  * Compare two schemas; returns an array of field-level divergences.
  *
- * @param {object} opts
- * @param {boolean} opts.reference  `a` is a REFERENCE contract (an imported spec
+ * @param {any} a
+ * @param {any} b
+ * @param {object} [opts]
+ * @param {boolean} [opts.reference]  `a` is a REFERENCE contract (an imported spec
  *   or a pinned baseline) rather than a peer environment. This makes the
  *   comparison directional in the one place direction matters: an observed enum
  *   that is a strict SUBSET of the declared one is conformant, not a divergence
@@ -22,7 +37,7 @@ export function matchKey(rec) {
  */
 export function diffSchemas(a, b, opts = {}) {
   const out = [];
-  walk(a?.root, b?.root, "$", a?.root?.seen || 0, b?.root?.seen || 0, out, opts);
+  walk(a?.root, b?.root, "$", out, opts);
   return out;
 }
 
@@ -33,48 +48,66 @@ export function diffSchemas(a, b, opts = {}) {
 const comparable = (t) => t !== "unknown";
 const pct = (node, parentSeen) => Math.round(presenceRatio(node, parentSeen) * 100);
 
-function walk(na, nb, path, seenA, seenB, out, opts) {
-  const ca = na?.children || {}, cb = nb?.children || {};
-  const keys = new Set([...Object.keys(ca), ...Object.keys(cb)]);
-  for (const k of keys) {
-    const a = ca[k], b = cb[k], p = `${path}.${k}`;
-    if (a && !b) {
-      if (isExpected(a, seenA)) out.push({ path: p, kind: "only_in_a", a: dominantType(a), b: "(absent)" });
-      continue;
-    }
-    if (b && !a) {
-      if (isExpected(b, seenB)) out.push({ path: p, kind: "only_in_b", a: "(absent)", b: dominantType(b) });
-      continue;
-    }
-    // A field that was reliably present and now shows up only occasionally is a
-    // contract change even though the key still exists in the schema. Without
-    // this, a field that quietly became optional is invisible to a schema-level
-    // diff — it never becomes `only_in_a`, because the accumulated node keeps
-    // the child forever once it has seen it even once.
-    if (isExpected(a, seenA) && !isExpected(b, seenB)) {
-      out.push({ path: p, kind: "presence",
-        a: `${pct(a, seenA)}% of responses`, b: `${pct(b, seenB)}% of responses` });
-    }
+const own = (obj, k) => (obj && Object.hasOwn(obj, k) ? obj[k] : undefined);
 
-    const ta = dominantType(a), tb = dominantType(b);
-    if (ta !== tb && comparable(ta) && comparable(tb)) {
-      out.push({ path: p, kind: "type_mismatch", a: ta, b: tb });
+// Do two fields disagree on type? A field may legitimately hold several types,
+// and against a reference contract an integer satisfies a declared `number`.
+function typesDiffer(a, b, opts) {
+  const ka = knownTypes(a), kb = knownTypes(b);
+  if (!comparable(dominantType(a)) || !comparable(dominantType(b))) return false;
+  const allows = (set, t) => set.includes(t) || (t === "integer" && set.includes("number"));
+  if (opts.reference) return !kb.every((t) => allows(ka, t));
+  return !ka.includes(dominantType(b)) || !kb.includes(dominantType(a));
+}
+
+function compareField(a, b, path, seenA, seenB, out, opts) {
+  // A field that was reliably present and now shows up only occasionally is a
+  // contract change even though the key still exists in the schema. Without
+  // this, a field that quietly became optional is invisible to a schema-level
+  // diff — it never becomes `only_in_a`, because the accumulated node keeps
+  // the child forever once it has seen it even once.
+  if (isExpected(a, seenA) && !isExpected(b, seenB)) {
+    out.push({ path, kind: "presence",
+      a: `${pct(a, seenA)}% of responses`, b: `${pct(b, seenB)}% of responses` });
+  }
+  if (typesDiffer(a, b, opts)) {
+    out.push({ path, kind: "type_mismatch", a: knownTypes(a).join(" | "), b: knownTypes(b).join(" | ") });
+    return;
+  }
+  const na = isNullable(a), nb = isNullable(b);
+  // Never having seen the null a contract allows is not a violation of it.
+  if (na !== nb && !(opts.reference && na)) {
+    out.push({ path, kind: "nullability", a: na ? "nullable" : "non-null", b: nb ? "nullable" : "non-null" });
+  }
+  const ea = enumCandidate(a), eb = enumCandidate(b);
+  if (!ea || !eb) return;
+  const onlyA = ea.filter((v) => !eb.includes(v)), onlyB = eb.filter((v) => !ea.includes(v));
+  if (opts.reference ? onlyB.length : onlyA.length || onlyB.length) {
+    out.push({ path, kind: "enum_diff", a: `{${ea.join(",")}}`, b: `{${eb.join(",")}}`,
+      ...(onlyB.length ? { unexpected: onlyB } : {}) });
+  }
+}
+
+function walk(na, nb, path, out, opts) {
+  const ca = na?.children || {}, cb = nb?.children || {};
+  const seenA = objectCount(na), seenB = objectCount(nb);
+  const map = own(ca, MAP_KEY);           // a dictionary allows any key
+  for (const k of new Set([...Object.keys(ca), ...Object.keys(cb)])) {
+    const a = own(ca, k), b = own(cb, k), p = `${path}.${k}`;
+    if (!b) {
+      if (k !== MAP_KEY && isExpected(a, seenA)) out.push({ path: p, kind: "only_in_a", a: dominantType(a), b: "(absent)" });
+    } else if (!a) {
+      if (!map && isExpected(b, seenB)) out.push({ path: p, kind: "only_in_b", a: "(absent)", b: dominantType(b) });
     } else {
-      if (isNullable(a) !== isNullable(b))
-        out.push({ path: p, kind: "nullability", a: isNullable(a) ? "nullable" : "non-null", b: isNullable(b) ? "nullable" : "non-null" });
-      const ea = enumCandidate(a), eb = enumCandidate(b);
-      if (ea && eb) {
-        const onlyA = ea.filter((v) => !eb.includes(v)), onlyB = eb.filter((v) => !ea.includes(v));
-        const diverges = opts.reference ? onlyB.length > 0 : (onlyA.length || onlyB.length);
-        if (diverges)
-          out.push({ path: p, kind: "enum_diff", a: `{${ea.join(",")}}`, b: `{${eb.join(",")}}`,
-            ...(onlyB.length ? { unexpected: onlyB } : {}) });
-      }
+      compareField(a, b, p, seenA, seenB, out, opts);
+      walk(a, b, p, out, opts);
     }
-    // recurse objects / array elements
-    if (a.children || b.children) walk(a, b, p, a.seen, b.seen, out, opts);
-    if (a.element || b.element) walk({ children: { "[]": a.element }, seen: a.seen },
-      { children: { "[]": b.element }, seen: b.seen }, p, a.seen, b.seen, out, opts);
+  }
+  if (na?.element && nb?.element) {
+    const p = `${path}[]`;
+    // Empty arrays carry no element, so presence is not comparable here.
+    compareField(na.element, nb.element, p, 0, 0, out, opts);
+    walk(na.element, nb.element, p, out, opts);
   }
 }
 

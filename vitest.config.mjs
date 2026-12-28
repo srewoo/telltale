@@ -1,5 +1,9 @@
 import { defineConfig } from "vitest/config";
 
+const NODE_TESTS = ["test/unit/**/*.test.js", "test/integration/**/*.test.js"];
+// Scripts that run inside a page and patch window/document.
+const DOM_CAPTURE = ["test/integration/content.test.js", "test/integration/interceptor*.test.js"];
+
 // Telltale test configuration.
 // - Pure-logic libs + capture scripts are unit-tested.
 // - db / tier2 / background are integration-tested with fake-indexeddb + a
@@ -7,31 +11,28 @@ import { defineConfig } from "vitest/config";
 // - UI controllers are tested in jsdom against the real HTML markup.
 export default defineConfig({
   test: {
-    // Default to jsdom so UI + capture-script (window/DOM) tests work; pure-logic
-    // tests don't care. Individual files may override via a docblock.
-    environment: "jsdom",
     globals: true,
-    include: ["test/**/*.test.js"],
-    setupFiles: ["test/helpers/setup.js"],
+    // Two projects, because jsdom start-up dominates run time and only the UI
+    // controllers and page-side capture scripts need a DOM.
+    projects: [
+      { extends: true, test: { name: "node", environment: "node", include: NODE_TESTS, exclude: DOM_CAPTURE, setupFiles: ["test/helpers/setup.js"] } },
+      { extends: true, test: { name: "dom", environment: "jsdom", include: ["test/ui/**/*.test.js", ...DOM_CAPTURE], setupFiles: ["test/helpers/setup.js"] } },
+    ],
     coverage: {
       provider: "v8",
       reporter: ["text", "text-summary", "html", "lcov"],
       reportsDirectory: "coverage",
-      include: ["extension/src/**/*.js", "extension/ui/*.js"],
-      // interceptor.template.js is build INPUT, never loaded at runtime — its
-      // generated twin (interceptor.js) is what the tests exercise, and
-      // gen-interceptor.test.js proves the two agree. Counting both would
-      // double-count the same logic and report the source as dead.
-      exclude: ["extension/src/interceptor.template.js"],
-      // Gate aligned with the repo engineering standard. Achieved ~96% lines /
-      // 87% functions; branches sit ~77% because the remaining branches are
-      // fail-open `catch` paths and the XHR load path that need a live network
-      // to exercise. Gates set just below achieved so regressions fail CI.
+      include: ["extension/src/**/*.js", "extension/ui/**/*.js"],
+      // Templates are build INPUT, never loaded at runtime: the tests exercise the
+      // generated files, and gen-interceptor.test.js proves the two agree.
+      // Vendored code has its own upstream tests.
+      exclude: ["extension/src/*.template.js", "extension/src/vendor/**"],
+      // Just below what is achieved, so a regression fails CI.
       thresholds: {
-        lines: 92,
-        functions: 85,
+        lines: 95,
+        functions: 90,
         statements: 92,
-        branches: 75,
+        branches: 82,
       },
     },
   },

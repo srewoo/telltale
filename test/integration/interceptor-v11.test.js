@@ -2,29 +2,24 @@
 // guarantee that makes generating interceptor.js safe), request-body shapes,
 // WebSocket frames, and gRPC-web bodies.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { interceptorListener } from "../helpers/channel.js";
 import { buildShape } from "../../extension/src/lib/shape.js";
 
-const MARK = "__telltale_obs__";
 const MODULE = "../../extension/src/interceptor.js";
 
 function fakeResponse(body, { contentType = "application/json", status = 200, url = "https://app.example.com/api", binary = null } = {}) {
   return {
     url, status,
+    headers: { get: (n) => (n.toLowerCase() === "content-type" ? contentType : null) },
     clone: () => ({
-      headers: { get: () => contentType },
       text: () => Promise.resolve(body),
       arrayBuffer: () => Promise.resolve(binary ? binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength) : new ArrayBuffer(0)),
     }),
   };
 }
 
-// Collect every observation posted during a window.
-function collector() {
-  const seen = [];
-  const onMsg = (e) => { if (e.data && e.data[MARK] === true) seen.push(e.data.obs); };
-  window.addEventListener("message", onMsg);
-  return { seen, stop: () => window.removeEventListener("message", onMsg) };
-}
+// Collect every observation sent during a window.
+const collector = interceptorListener;
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 async function loadInterceptor({ fetchImpl, WebSocketImpl } = {}) {
@@ -33,7 +28,6 @@ async function loadInterceptor({ fetchImpl, WebSocketImpl } = {}) {
   if (WebSocketImpl) window.WebSocket = WebSocketImpl;
   vi.resetModules();
   await import(MODULE);
-  window.dispatchEvent(new MessageEvent("message", { data: { __telltale_init: true, nonce: "n" }, source: window }));
   await settle();
 }
 

@@ -22,35 +22,37 @@
   .tinput{font:450 12.5px "Inter Tight",sans-serif;border:1px solid var(--border-strong);background:var(--surface);
     color:var(--text);border-radius:6px;padding:6px 9px;width:120px;text-align:center}
   select.tinput{width:auto;text-align:left}
+  .origin-acts{display:flex;gap:7px;align-items:center;flex:none}
+  .origin-acts .env{width:auto;padding:4px 6px}
   .muted{font-size:11px;color:var(--text-muted);margin-top:8px}
 </style>
 </head>
 <body>
 <div class="opt">
   <div class="opt-hd"><span class="logo"></span><h1>Telltale — Options</h1><span class="sp"></span>
-    <button class="iconbtn" id="theme">◐</button></div>
+    <button type="button" class="iconbtn" id="theme" title="Toggle theme" aria-label="Toggle theme">◐</button></div>
   <div class="opt-body">
 
     <div class="opt-sec">
       <h3>Privacy</h3>
-      <div class="desc">Everything stays on device. Redaction stores only structural shapes — never values.</div>
+      <div class="desc">Everything stays on device. Shapes-only keeps field names and types, never the values themselves.</div>
       <div class="opt-row"><div><div class="lbl">Default redaction for new origins</div><div class="sub">Recommended: shapes-only</div></div>
-        <select class="tinput" id="redactDefault"><option value="shapes">Shapes-only (no values)</option><option value="values">Capture values</option></select></div>
-      <div class="opt-row"><div><div class="lbl">Auto-redact PII-shaped fields</div><div class="sub">emails, tokens, phones</div></div><button class="switch off" id="piiSw"></button></div>
+        <select class="tinput" id="redactDefault" aria-label="Default redaction for new origins"><option value="shapes">Shapes-only (no values)</option><option value="values">Capture values</option></select></div>
+      <div class="opt-row"><div><div class="lbl" id="piiLbl">Auto-redact PII-shaped fields</div><div class="sub">When capturing values: drop emails, tokens, phones</div></div><button type="button" class="switch off" id="piiSw" role="switch" aria-checked="false" aria-labelledby="piiLbl"></button></div>
+      <div class="opt-row"><div><div class="lbl" id="fpLbl">Notice new enum values in shapes-only mode</div><div class="sub">Keeps a scrambled fingerprint of short, code-like strings (e.g. a status), never of names or credentials. Off = structure only.</div></div><button type="button" class="switch" id="fingerprintSw" role="switch" aria-checked="true" aria-labelledby="fpLbl"></button></div>
     </div>
 
     <div class="opt-sec">
       <h3>Notifications</h3>
       <div class="opt-row"><div><div class="lbl">OS notification severity floor</div><div class="sub">Only notify at/above this level</div></div>
-        <select class="tinput" id="notifyFloor"><option value="high">High only</option><option value="medium">Medium & up</option><option value="off">Off</option></select></div>
+        <select class="tinput" id="notifyFloor" aria-label="Notification severity floor"><option value="high">High only</option><option value="medium">Medium & up</option><option value="off">Off</option></select></div>
     </div>
 
     <div class="opt-sec">
       <h3>Confidence &amp; drift</h3>
       <div class="desc">Gates alerts so the tool doesn't cry wolf on sparse traffic. Lower = more sensitive (more alerts); higher = quieter.</div>
-      <div class="opt-row"><div><div class="lbl">Promote-to-expected presence</div><div class="sub">% of observations a field must appear in</div></div><input class="tinput" id="presence" type="number" min="50" max="100" step="1"></div>
-      <div class="opt-row"><div><div class="lbl">Minimum observations</div><div class="sub">Before a disappearance can alert</div></div><input class="tinput" id="minObs" type="number" min="3" max="100" step="1"></div>
-      <div class="opt-row"><div class="lbl">Max nesting depth</div><input class="tinput" id="depth" value="12" disabled></div>
+      <div class="opt-row"><div><div class="lbl">Promote-to-expected presence</div><div class="sub">% of observations a field must appear in</div></div><input class="tinput" id="presence" aria-label="Promote-to-expected presence, percent" type="number" min="50" max="100" step="1"></div>
+      <div class="opt-row"><div><div class="lbl">Minimum observations</div><div class="sub">Before a disappearance can alert</div></div><input class="tinput" id="minObs" aria-label="Minimum observations" type="number" min="3" max="100" step="1"></div>
     </div>
 
     <div class="opt-sec">
@@ -60,7 +62,7 @@
         <span class="mono" style="font-size:11px">?type=order</span> are two contracts, not one. Every other parameter contributes its
         name only, so <span class="mono" style="font-size:11px">?page=2</span> never explodes into its own endpoint.</div>
       <div class="opt-row"><div><div class="lbl">Discriminator parameters</div><div class="sub">Comma-separated</div></div>
-        <input class="tinput" id="discriminators" style="width:260px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11px"></div>
+        <input class="tinput" id="discriminators" aria-label="Discriminator parameters, comma-separated" style="width:260px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11px"></div>
       <div class="muted">Changing this re-keys future observations; endpoints already learned under the old key stay until you forget the origin.</div>
     </div>
 
@@ -68,15 +70,15 @@
       <h3>Durability</h3>
       <div class="desc">Telltale is local-first, so the browser's IndexedDB is the <em>only</em> copy of a learned contract.
         An automatic backup is written to extension storage — a separate store that survives an IndexedDB eviction.</div>
-      <div class="opt-row"><div><div class="lbl">Automatic daily backup</div><div class="sub">Written opportunistically while capturing</div></div>
-        <button class="switch" id="autoBackupSw"></button></div>
+      <div class="opt-row"><div><div class="lbl" id="autoBackupLbl">Automatic daily backup</div><div class="sub">Written opportunistically while capturing</div></div>
+        <button type="button" class="switch" id="autoBackupSw" role="switch" aria-checked="true" aria-labelledby="autoBackupLbl"></button></div>
       <div class="opt-row"><div><div class="lbl" id="storageLbl">Storage</div><div class="sub" id="backupLbl">…</div></div>
         <div style="display:flex;gap:7px">
           <button class="btn sm" id="backupNowBtn">Back up now</button>
           <button class="btn sm" id="restoreNowBtn">Restore</button>
         </div></div>
       <div id="storageWarn" class="muted"></div>
-      <div id="storageStatus" class="muted"></div>
+      <div id="storageStatus" class="muted" role="status"></div>
     </div>
 
     <div class="opt-sec">
@@ -84,8 +86,8 @@
       <div class="desc">Sites Telltale has learned. Telltale requests access to <em>one origin at a time</em>, when you enable it —
         nothing is granted at install, and no content script is registered for any site you haven't opted into.
         Block an origin to deny capture even if enabled; Forget also hands back the site access.</div>
-      <div class="opt-row"><input class="tinput" id="addOrigin" placeholder="https://api.example.com" style="width:240px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11.5px"><button class="btn sm" id="addBtn">Add to allowlist</button></div>
-      <div id="addWarn" class="muted"></div>
+      <div class="opt-row"><input class="tinput" id="addOrigin" aria-label="Origin to watch" placeholder="https://api.example.com" style="width:240px;text-align:left;font-family:'IBM Plex Mono',monospace;font-size:11.5px"><button class="btn sm" id="addBtn">Add to allowlist</button></div>
+      <div id="addWarn" class="muted" role="status"></div>
       <div id="originList"><div class="muted">Loading…</div></div>
     </div>
 
@@ -93,9 +95,9 @@
       <h3>Compare environments</h3>
       <div class="desc">Diff the learned contract between two origins (e.g. prod vs staging) — fields present in only one, type mismatches, enum differences.</div>
       <div class="opt-row" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
-        <select class="tinput" id="envA" style="width:auto"></select>
+        <select class="tinput" id="envA" aria-label="First environment" style="width:auto"></select>
         <span class="muted" style="margin:0">vs</span>
-        <select class="tinput" id="envB" style="width:auto"></select>
+        <select class="tinput" id="envB" aria-label="Second environment" style="width:auto"></select>
         <button class="btn sm" id="cmpBtn">Compare</button>
       </div>
       <div id="envResult" style="margin-top:10px"></div>

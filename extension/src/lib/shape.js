@@ -1,12 +1,19 @@
-// Telltale — structural shape extraction, shared by Tier-2 (background) and
-// mirrored by the Tier-1 interceptor (which can't import as a MAIN-world
-// classic script). Keep buildShape() in sync with src/interceptor.js.
+// Telltale — structural shape extraction. The single implementation: the worker
+// imports it, and scripts/gen-interceptor.mjs inlines it into the page-side
+// scripts, which cannot import.
 const MAX_DEPTH = 12, MAX_KEYS = 200, MAX_ARR = 200, MAX_STR = 64;
+// One more than the enum limit: enough to know "too many to be an enum".
+const MAX_VALUES = 13;
+// Children of an object used as a dictionary ({"u_81…": {...}, "u_82…": {...}})
+// collapse under this key, so a new id is not a "new field".
+export const MAP_KEY = "{key}";
 
 const reEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const reUrl = /^https?:\/\//;
 const reUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const reIdKey = /^(\d+|[0-9a-f]{16,}|[0-9A-HJKMNP-TV-Z]{26})$/i;
 const isISO = (s) => /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s);
+const isIdKey = (k) => reIdKey.test(k) || reUuid.test(k);
 
 export const jsonish = (ct) => !!ct && /[+/]json\b/i.test(ct);
 
@@ -29,61 +36,154 @@ export function buildShape(v, depth = 0) {
     const node = { type: "array", len: v.length };
     let el = null;
     for (let i = 0; i < Math.min(v.length, MAX_ARR); i++) {
-      el = el ? unify(el, buildShape(v[i], depth + 1)) : buildShape(v[i], depth + 1);
+      el = unify(el, buildShape(v[i], depth + 1));
     }
     if (el) node.element = el;
     return node;
   }
-  if (t === "object") {
-    const node = { type: "object", children: {} };
-    let n = 0;
-    for (const k of Object.keys(v)) {
-      if (++n > MAX_KEYS) { node.capped = true; break; }
-      node.children[k] = buildShape(v[k], depth + 1);
-    }
-    return node;
-  }
+  if (t === "object") return objectShape(v, depth);
   return { type: "unknown" };
 }
 
-function unify(a, b) {
-  if (!a) return b; if (!b) return a;
-  if (a.type !== b.type) return { type: "union", of: [a.type, b.type] };
-  if (a.type === "object") {
-    const children = { ...(a.children || {}) };
-    for (const k of Object.keys(b.children || {})) {
-      children[k] = a.children?.[k] ? unify(a.children[k], b.children[k]) : b.children[k];
-    }
-    return { type: "object", children };
+function objectShape(v, depth) {
+  const node = { type: "object", children: {} };
+  // `__proto__` is legal JSON but assigning it would swap the prototype.
+  const keys = Object.keys(v).filter((k) => k !== "__proto__");
+  if (keys.length && keys.every(isIdKey)) {
+    let el = null;
+    for (const k of keys.slice(0, MAX_KEYS)) el = unify(el, buildShape(v[k], depth + 1));
+    node.children[MAP_KEY] = el;
+    return node;
   }
-  if (a.type === "array") return { type: "array", element: unify(a.element, b.element) };
-  return a;
+  if (keys.length > MAX_KEYS) node.capped = true;
+  for (const k of keys.slice(0, MAX_KEYS)) node.children[k] = buildShape(v[k], depth + 1);
+  return node;
 }
 
-// Strip raw scalar samples for shapes-only redaction.
-export function redactShape(node) {
+// Property names come from API responses, so "constructor" and "toString" are
+// ordinary field names. Never read them through the prototype chain.
+const ownChild = (children, k) => (children && Object.hasOwn(children, k) ? children[k] : undefined);
+
+const membersOf = (n) => (n.type === "union" ? n.of : [n.type]);
+
+/**
+ * Combine the shapes of two items of one array. Differences between items are
+ * recorded rather than flattened away, because each is ordinary in real APIs:
+ *   nullable — some items hold null
+ *   partial  — some items lack the field
+ *   union    — items genuinely hold different types
+ */
+function unify(a, b) {
+  if (!a) return b; if (!b) return a;
+  const flags = {};
+  if (a.nullable || b.nullable) flags.nullable = true;
+  if (a.partial || b.partial) flags.partial = true;
+  if (a.type === "null" || b.type === "null") {
+    if (a.type === b.type) return { type: "null", ...flags };
+    return { ...(a.type === "null" ? b : a), ...flags, nullable: true };
+  }
+  if (a.type !== b.type || a.type === "union") {
+    return { type: "union", of: [...new Set([...membersOf(a), ...membersOf(b)])], ...flags };
+  }
+  if (a.type === "object") {
+    const children = {};
+    for (const k of new Set([...Object.keys(a.children || {}), ...Object.keys(b.children || {})])) {
+      const ca = ownChild(a.children, k), cb = ownChild(b.children, k);
+      children[k] = ca && cb ? unify(ca, cb) : { ...(ca || cb), partial: true };
+    }
+    return { type: "object", children, ...flags };
+  }
+  if (a.type === "array") {
+    const element = unify(a.element, b.element);
+    return { type: "array", ...(element ? { element } : {}), ...flags };
+  }
+  return { ...unifyScalars(a, b), ...flags };
+}
+
+function unifyScalars(a, b) {
+  const node = { type: a.type };
+  if (a.type === "number") {
+    node.int = !!a.int && !!b.int;
+    const ra = rangeOf(a), rb = rangeOf(b);
+    if (ra && rb) node.rng = [Math.min(ra[0], rb[0]), Math.max(ra[1], rb[1])];
+  }
+  if (a.fmt && a.fmt === b.fmt) node.fmt = a.fmt;
+  const vs = [...new Set([...sampleValues(a), ...sampleValues(b)])];
+  if (vs.length === 1 && "v" in a && "v" in b) node.v = vs[0];
+  else if (vs.length) node.vs = vs.slice(0, MAX_VALUES);
+  return node;
+}
+
+// Distinct scalar values sampled in a node: one, or several for array items.
+export const sampleValues = (n) => (n.vs ? n.vs : "v" in n ? [n.v] : []);
+
+const rangeOf = (n) => n.rng || (typeof n.v === "number" ? [n.v, n.v] : null);
+
+/**
+ * Order-of-magnitude summary of a numeric sample, e.g. 19.99 -> {hi:1}.
+ * Coarse on purpose: it is what range-drift detection needs, and it is all that
+ * survives in shapes-only mode.
+ */
+export function magnitudeOf(n) {
+  if (n.mag) return n.mag;
+  const r = rangeOf(n);
+  if (!r) return null;
+  const digits = (x) => (x === 0 || !Number.isFinite(x) ? 0 : Math.floor(Math.log10(Math.abs(x))));
+  const hi = Math.max(digits(r[0]), digits(r[1]));
+  return { hi, neg: r[0] < 0 };
+}
+
+// ---- redaction -------------------------------------------------------------
+const PII_NAME = /(pass(word|wd)?|secret|token|api[_-]?key|apikey|auth(orization)?|bearer|ssn|social|credit|card|cvv|cvc|iban|routing|phone|mobile|tel|email|e[_-]?mail|address|dob|birth|passport|licen[sc]e|\btax\b|otp|pin)/i;
+// Personal but token-shaped: fine to keep as a value the user opted into,
+// never fingerprinted in shapes-only mode.
+const PERSONAL_NAME = /(name|user|login|handle|city|street|company|employer|gender|nationality)/i;
+const reToken = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+
+/**
+ * Salted 32-bit fingerprint of a short token. Lets shapes-only mode notice a
+ * never-seen enum value without storing the value.
+ */
+export function fingerprint(salt, value) {
+  let h = 2166136261;
+  for (const c of `${salt}|${value}`) h = Math.imul(h ^ c.codePointAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  return ((h ^ (h >>> 13)) >>> 0).toString(36);
+}
+
+function fingerprintsOf(node, name, salt) {
+  if (!salt || node.type !== "string" || node.fmt) return null;
+  if (name && (PII_NAME.test(name) || PERSONAL_NAME.test(name))) return null;
+  const vs = sampleValues(node);
+  if (!vs.length || !vs.every((v) => reToken.test(v))) return null;
+  return vs.map((v) => fingerprint(salt, v));
+}
+
+/**
+ * Strip every raw value (shapes-only mode). Numbers keep only their order of
+ * magnitude. With a salt, enum-like strings keep a fingerprint.
+ */
+export function redactShape(node, opts = {}, name = null) {
   if (!node || typeof node !== "object") return node;
-  if ("v" in node) delete node.v;
-  if (node.children) for (const k in node.children) redactShape(node.children[k]);
-  if (node.element) redactShape(node.element);
+  const hs = fingerprintsOf(node, name, opts.salt);
+  if (hs) node.hs = hs;
+  if (node.type === "number") { const mag = magnitudeOf(node); if (mag) node.mag = mag; }
+  delete node.v; delete node.vs; delete node.rng;
+  if (node.children) for (const k of Object.keys(node.children)) redactShape(node.children[k], opts, k);
+  if (node.element) redactShape(node.element, opts, name);
   return node;
 }
 
 // ---- Heuristic PII detection (B6 / §9) -------------------------------------
-// Field-name heuristics for credential / PII-shaped fields.
-const PII_NAME = /(pass(word|wd)?|secret|token|api[_-]?key|apikey|auth(orization)?|bearer|ssn|social|credit|card|cvv|cvc|iban|routing|phone|mobile|tel|email|e[_-]?mail|address|dob|birth|passport|licen[sc]e|\btax\b|otp|pin)/i;
-const reEmailV = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const reJWT = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;       // JWT
 const reCard = /^\d[\d ]{11,21}\d$/;                                        // 13–19 digit PAN
 const rePhone = /^\+?[\d][\d\s().-]{6,}$/;                                  // loose phone
 
-// True when a leaf node's sampled value looks like PII regardless of its name.
-function piiValue(node, name) {
-  if (!("v" in node) || typeof node.v !== "string") return false;
-  const v = node.v;
-  if (reEmailV.test(v) || reJWT.test(v) || reCard.test(v)) return true;
-  if (name && /(phone|mobile|tel)/i.test(name) && rePhone.test(v)) return true;
-  return false;
+// True when a sampled value looks like PII regardless of the field's name.
+function piiValue(v, name) {
+  if (typeof v !== "string") return false;
+  if (reEmail.test(v) || reJWT.test(v) || reCard.test(v)) return true;
+  return !!name && /(phone|mobile|tel)/i.test(name) && rePhone.test(v);
 }
 
 // Strip sampled values from PII-shaped fields even when value capture is on.
@@ -91,10 +191,10 @@ function piiValue(node, name) {
 // `name` is the field's key in its parent object.
 export function redactPII(node, name) {
   if (!node || typeof node !== "object") return node;
-  const byName = !!name && PII_NAME.test(name);
-  const byFmt = node.fmt === "email";
-  if ((byName || byFmt || piiValue(node, name)) && "v" in node) delete node.v;
-  if (node.children) for (const k in node.children) redactPII(node.children[k], k);
+  const pii = (!!name && PII_NAME.test(name)) || node.fmt === "email" ||
+    sampleValues(node).some((v) => piiValue(v, name));
+  if (pii) { delete node.v; delete node.vs; delete node.rng; }
+  if (node.children) for (const k of Object.keys(node.children)) redactPII(node.children[k], k);
   if (node.element) redactPII(node.element, name);
   return node;
 }
@@ -145,4 +245,18 @@ export function parseGqlInfo(reqBody) {
     const hash = op.extensions?.persistedQuery?.sha256Hash || null;
     return { name, kind, hash };
   } catch { return null; }
+}
+
+// ---- response headers that carry contract meaning --------------------------
+// An allowlist, so cookies, tokens and tracing ids are never read.
+const CONTRACT_HEADERS = ["content-type", "api-version", "x-api-version", "deprecation", "sunset"];
+
+export function pickHeaders(get) {
+  const out = {};
+  for (const h of CONTRACT_HEADERS) {
+    let v = null;
+    try { v = get(h); } catch { /* not exposed cross-origin */ }
+    if (v) out[h] = h === "content-type" ? String(v).split(";")[0].trim().toLowerCase() : String(v).slice(0, MAX_STR);
+  }
+  return out;
 }

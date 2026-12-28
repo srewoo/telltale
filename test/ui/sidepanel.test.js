@@ -239,7 +239,7 @@ describe("sidepanel diff-hero actions + downloads", () => {
   it("should mark the field volatile from the diff hero", async () => {
     const calls = [];
     await openHero(calls);
-    await document.getElementById("dVol").onclick();
+    await document.getElementById("dVol").click();
     await settle();
     expect(calls.find((c) => c.type === "tt:setVolatile" && c.mode === "volatile")).toBeDefined();
     expect(calls.find((c) => c.type === "tt:markNoise")).toBeDefined();
@@ -331,7 +331,7 @@ describe("sidepanel header + empty states", () => {
 
   it("should re-render when the worker broadcasts tt:update for this origin", async () => {
     await mountPanel(() => panelState());
-    await chrome.runtime.onMessage._emit({ type: "tt:update", origin: "https://app.example.com" });
+    await globalThis.chrome.runtime.onMessage._emit({ type: "tt:update", origin: "https://app.example.com" });
     await settle();
     // still consistent after refresh
     expect(document.getElementById("epCount").textContent).toBe("3");

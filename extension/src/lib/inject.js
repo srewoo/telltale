@@ -18,7 +18,8 @@ const ISO = (key) => `${PREFIX}iso-${key}`;
 const MAIN = (key) => `${PREFIX}main-${key}`;
 
 // A registration id must be a stable, filesystem-ish token; an origin isn't.
-export const keyFor = (origin) => String(origin).replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "");
+// Punctuation is encoded, not collapsed: "a-b.com" and "a.b.com" are two sites.
+export const keyFor = (origin) => String(origin).replace(/[^a-z0-9]/gi, (c) => `_${c.charCodeAt(0).toString(16)}`);
 
 // Host permission + match pattern for one origin, and nothing broader.
 export const patternFor = (origin) => `${String(origin).replace(/\/+$/, "")}/*`;
@@ -80,12 +81,14 @@ export async function registerFor(origin) {
   // Re-registering an existing id throws, so clear first — this also makes the
   // call idempotent across worker restarts.
   await unregisterFor(origin);
+  // allFrames reaches embedded frames of this same origin only: `matches` and the
+  // host grant still exclude every other site's frames.
   try {
     await scripting().registerContentScripts([
       { id: ISO(key), matches: [match], js: ["src/content.js"],
-        runAt: "document_start", allFrames: false, world: "ISOLATED", persistAcrossSessions: true },
+        runAt: "document_start", allFrames: true, world: "ISOLATED", persistAcrossSessions: true },
       { id: MAIN(key), matches: [match], js: ["src/interceptor.js"],
-        runAt: "document_start", allFrames: false, world: "MAIN", persistAcrossSessions: true },
+        runAt: "document_start", allFrames: true, world: "MAIN", persistAcrossSessions: true },
     ]);
     return { ok: true };
   } catch (e) {
@@ -109,7 +112,7 @@ export async function reconcile(enabledOrigins) {
   const removed = [];
   for (const key of have) {
     if (!want.has(key)) {
-      const ids = (await current()).map((s) => s.id).filter((id) => id.endsWith(`-${key}`));
+      const ids = [ISO(key), MAIN(key)];
       try { await scripting().unregisterContentScripts({ ids }); removed.push(key); } catch { /* already gone */ }
     }
   }

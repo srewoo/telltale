@@ -7,6 +7,7 @@
 // re-pins. Baselines come from two places — "pin what we've learned" and
 // "import the team's OpenAPI spec" (see lib/spec.js).
 import { detectDrift, detectNewFields } from "./drift.js";
+import { CONF } from "./inference.js";
 import { diffSchemas } from "./envdiff.js";
 import { cloneSchema } from "./serialize.js";
 
@@ -34,9 +35,13 @@ export function makeBaseline(rec, source = SOURCE.pinned, ts = 0, extra = {}) {
 // finding against an approved one.
 export function driftVsBaseline(baseline, sample, conf) {
   if (!baseline?.schema || !sample) return [];
+  // Pinning is explicit approval, so a contract approved from a handful of
+  // samples is enforced as it stands rather than waiting for more evidence.
+  const approved = baseline.schema.observations || CONF.minObs;
+  const c = { ...CONF, ...conf, settleObs: 1, minObs: Math.min(conf?.minObs ?? CONF.minObs, approved) };
   const events = [
-    ...detectDrift(baseline.schema, sample, conf),
-    ...detectNewFields(baseline.schema, sample).map((e) =>
+    ...detectDrift(baseline.schema, sample, c),
+    ...detectNewFields(baseline.schema, sample, c).map((e) =>
       ({ ...e, severity: baseline.source === SOURCE.spec ? "medium" : e.severity })),
   ];
   return events.map((e) => ({ ...e, vs: "baseline", baselineSource: baseline.source }));
@@ -60,9 +65,3 @@ const REMAP = {
   only_in_b: "added_since_baseline",   // appeared after approval
   presence: "no_longer_reliable",      // still sent, but no longer dependably
 };
-
-// Summarise a set of baselines for the panel.
-export function summarizeBaseline(b) {
-  if (!b) return null;
-  return { source: b.source, ts: b.ts, observations: b.observations, label: b.label };
-}

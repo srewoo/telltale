@@ -103,7 +103,7 @@ export function protoShape(buf, depth = 0) {
     const wire = tagVal % 8;
     if (fieldNo < 1 || fieldNo > 536870911) return null;
     pos = afterTag;
-    let node = null;
+    let node;
     if (wire === 0) {
       const v = readVarint(buf, pos);
       if (!v) return null;
@@ -147,7 +147,7 @@ export function protoShape(buf, depth = 0) {
  * Turn a raw gRPC-web response body into a shape node.
  * @param {Uint8Array} bytes decoded body (base64 already undone for -text)
  * @param {string} contentType
- * @returns {{shape?:object, frames:number, parseError?:boolean}}
+ * @returns {{shape?:object, json?:unknown, frames:number, parseError?:boolean}}
  */
 export function grpcShape(bytes, contentType) {
   const frames = parseFrames(bytes);

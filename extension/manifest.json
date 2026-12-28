@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Telltale - API Drift & Schema Monitor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Detect API schema drift and response anomalies. Catch breaking changes with contract testing and JSON schema checks.",
   "minimum_chrome_version": "114",
   "icons": {
