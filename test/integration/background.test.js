@@ -24,13 +24,13 @@ async function getSig(origin, path, method = "GET", cls = "2xx") {
 }
 
 beforeAll(async () => {
-  globalThis.navigator = {
+  vi.stubGlobal("navigator", {
     storage: {
       persist: vi.fn().mockResolvedValue(true),
       persisted: vi.fn().mockResolvedValue(true),
       estimate: vi.fn().mockResolvedValue({ usage: 1024, quota: 1048576 }),
     },
-  };
+  });
   chrome = makeChrome({ tabs: [{ id: 1, url: `${ORIGIN}/page` }], storage: { notifyFloor: "high" } });
   vi.stubGlobal("chrome", chrome);
   await import("../../extension/src/background.js");

@@ -20,6 +20,12 @@ function makeEvent() {
   };
 }
 
+// Who Chrome says sent a message. Observations come from a content script on the
+// observed site; everything else from an extension page.
+export const pageSender = () => ({ id: "telltale", url: "chrome-extension://telltale/ui/sidepanel.html" });
+export const siteSender = (origin, tabId = 1) => ({ id: "telltale", origin, url: `${origin}/page`, tab: { id: tabId } });
+const senderFor = (msg) => (msg?.type === "tt:obs" ? siteSender(msg.origin) : pageSender());
+
 // In-memory chrome.storage.local.
 function makeStorageArea(initial = {}) {
   let store = { ...initial };
@@ -103,6 +109,7 @@ export function makeChrome(opts = {}) {
   let lastError = null;
 
   const runtime = {
+    id: "telltale",
     onMessage: makeEvent(),
     onInstalled: makeEvent(),
     onStartup: makeEvent(),
@@ -118,7 +125,7 @@ export function makeChrome(opts = {}) {
       if (!listener) { cb && cb(undefined); return Promise.resolve(undefined); }
       return new Promise((resolve) => {
         const respond = (r) => { cb && cb(r); resolve(r); };
-        listener(msg, {}, respond);
+        listener(msg, senderFor(msg), respond);
       });
     }),
     getURL: vi.fn((p) => `chrome-extension://telltale/${p}`),
@@ -166,7 +173,7 @@ export function makeChrome(opts = {}) {
 
   // Convenience: dispatch a message to the background's onMessage listener and
   // await the sendResponse value.
-  chrome.dispatchMessage = (msg, sender = {}) =>
+  chrome.dispatchMessage = (msg, sender = senderFor(msg)) =>
     new Promise((resolve) => {
       const listener = runtime.onMessage._listeners[0];
       if (!listener) return resolve(undefined);

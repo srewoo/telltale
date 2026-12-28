@@ -30,22 +30,30 @@
 <div class="doc">
   <div class="top"><a class="btn sm" href="help.html" style="text-decoration:none">📖 Help & Guide</a></div>
   <div class="head"><span class="dot"></span><h1>Telltale — Privacy Policy</h1></div>
-  <div class="sub">Last updated June 17, 2026 · applies to Telltale v1.0</div>
+  <div class="sub">Last updated December 28, 2026 · applies to Telltale v1.2</div>
   <span class="pill">Local-first · no accounts · no servers · no tracking</span>
 
   <h2>The short version</h2>
   <p>Telltale learns your API's shape from traffic that already runs in your browser, entirely <b>on your device</b>.
   It has <b>no backend</b>, requires <b>no account</b>, and <b>never transmits your data anywhere</b>.
-  In the default <b>shapes-only</b> mode it stores the <em>structure</em> of responses (field names and types) and
+  In the default <b>shapes-only</b> mode it stores the <em>structure</em> of requests and responses (field names and types) and
   <span class="never">never the values</span>.</p>
 
   <h2>What Telltale stores (locally, in your browser)</h2>
   <ul>
-    <li><b>Inferred schemas</b> — field names, types, how often each field appears, format hints (e.g. "looks like an email/date/UUID"), and candidate enum values.</li>
-    <li><b>Drift history</b> — records of when a contract changed (field removed, type changed, etc.).</li>
+    <li><b>Inferred schemas</b> — field names, types, how often each field appears, format hints (e.g. "looks like an email/date/UUID"), and the order of magnitude of numbers (e.g. "hundreds").</li>
+    <li><b>Enum fingerprints</b> — for short, code-like text such as a status, a scrambled code computed with a random key unique to your
+    browser. It lets Telltale notice a value it has never seen. The text itself is not stored, but someone with access to this browser profile could test
+    guesses against the code. Fields whose names suggest personal data or credentials are excluded, a field's codes are deleted once it shows more than 12 different
+    values, and you can turn this off in Options.</li>
+    <li><b>Endpoint names and health</b> — host, path (ids replaced by a placeholder), query parameter names, the values of the few query
+    parameters listed in Options, status codes, response times, and five headers: content type, API version (two spellings), deprecation and sunset.</li>
+    <li><b>Imported specs and baselines</b> — API documents you import and contracts you pin.</li>
+    <li><b>Drift history</b> — records of when a contract changed. Dismissed records are deleted after 30 days, and at most 500 are kept per site.</li>
     <li><b>Per-origin settings</b> — which sites you enabled, redaction mode, environment tag, sensitivity thresholds.</li>
   </ul>
-  <p>All of this lives in your browser's local <code>IndexedDB</code>, scoped per website origin. You can inspect exactly
+  <p>All of this lives in your browser's local <code>IndexedDB</code>, scoped per website origin, with a daily backup copy in
+  the extension's own storage. You can inspect exactly
   what's stored for the current site in the panel's <b>Stores</b> tab.</p>
 
   <h2>What Telltale never does</h2>
@@ -57,25 +65,26 @@
   </ul>
 
   <h2>Value capture (optional, off by default)</h2>
-  <p>If you turn <b>off</b> redaction for a site, Telltale will keep small sampled scalar values to improve enum
-  detection. These are still stored only on your device and never transmitted. Sensitive-looking fields
-  (emails, tokens, UUIDs) are detected so you can choose to redact deliberately.</p>
+  <p>If you turn <b>off</b> redaction for a site, Telltale keeps sample values of short fields
+  (up to 64 characters): at most 12 different values where a field looks like a fixed list, and up to 50 while it works out whether a
+  field is always unique, after which they are deleted. They are stored only on your device and never transmitted. The
+  <b>Auto-redact PII-shaped fields</b> option drops values that look like emails, tokens, card or phone numbers; it is off by default.</p>
 
   <h2>Permissions, and why</h2>
   <table>
     <tr><th>Permission</th><th>Why it's needed</th></tr>
     <tr><td><code>storage</code> / <code>unlimitedStorage</code></td><td>Persist learned schemas locally so they survive restarts and aren't evicted.</td></tr>
     <tr><td><code>sidePanel</code></td><td>The panel UI, bound to one tab at a time.</td></tr>
-    <tr><td><code>scripting</code></td><td>Inject the read-only <code>fetch</code>/XHR observer at page start.</td></tr>
+    <tr><td><code>scripting</code></td><td>Add the read-only observer for <code>fetch</code>, XHR and WebSocket at page start, on sites you enabled.</td></tr>
     <tr><td><code>tabs</code></td><td>Know which site a tab is on, to scope data and the badge per origin.</td></tr>
     <tr><td><code>notifications</code></td><td>Optional desktop alert on high-severity drift (severity floor is configurable, can be Off).</td></tr>
-    <tr><td><code>debugger</code></td><td>Only used for opt-in <b>Deep capture</b> (see below). Idle unless you enable it for a site.</td></tr>
+    <tr><td><code>debugger</code></td><td><b>Telltale Deep build only.</b> The standard build does not request it. Used for opt-in Deep capture (see below).</td></tr>
     <tr><td>host access</td><td>Read responses on sites where you enable capture. Capture is <b>per-origin opt-in</b>.</td></tr>
   </table>
 
-  <h2>Deep capture (Tier-2) disclosure</h2>
-  <p>If you enable <b>Deep capture</b> for a site, Telltale attaches Chrome's debugger to that tab to observe responses
-  that the standard observer can't see (service-worker, server-sent events, streaming). While active, Chrome shows a
+  <h2>Deep capture (Telltale Deep build only)</h2>
+  <p>If you install the separate Telltale Deep build and enable <b>Deep capture</b> for a site, Telltale attaches Chrome's debugger to that tab to observe responses
+  that the standard observer can't see (service workers, web workers, server-sent events, streaming). While active, Chrome shows a
   <b>"Telltale started debugging this browser"</b> banner. This reads response bodies <b>locally only</b> — nothing is sent
   anywhere. It's off by default and per-origin.</p>
 
@@ -83,14 +92,15 @@
   <ul>
     <li><b>Per-origin opt-in</b> — Telltale captures nothing until you enable a site.</li>
     <li><b>Redaction</b> — shapes-only (default) keeps no values.</li>
-    <li><b>Forget this origin</b> — one click deletes everything stored for a site.</li>
+    <li><b>Forget this origin</b> — one click deletes everything stored for a site, including its backup copy, and gives up access to it.</li>
     <li><b>Block</b> — deny capture for a site permanently.</li>
     <li><b>Export backup</b> — take your data with you anytime.</li>
   </ul>
 
-  <h2>Changes & contact</h2>
+  <h2>Changes &amp; contact</h2>
   <p>Because Telltale stores nothing remotely, there is no data for us to access, share, or sell. If this policy
   changes, the "Last updated" date above will change and the new version ships with the extension update.</p>
+  <p>Questions or concerns: <a href="mailto:srewoo@gmail.com">srewoo@gmail.com</a></p>
 </div>
 </body>
 </html>

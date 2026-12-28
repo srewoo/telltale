@@ -14,9 +14,9 @@ describe("interceptor codegen", () => {
     expect(onDisk).toBe(code);   // ← if this fails, run `npm run gen`
   });
 
-  it("should inline both shared libs", async () => {
+  it("should inline every shared lib", async () => {
     const { inlined } = await generate();
-    expect(inlined).toEqual(["lib/shape.js", "lib/grpc.js"]);
+    expect(inlined).toEqual(["lib/shape.js", "lib/grpc.js", "lib/binary.js"]);
   });
 
   it("the generated file should be marked as generated", async () => {

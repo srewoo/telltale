@@ -26,7 +26,7 @@ beforeEach(() => {
   observations = [];
   tier2.setupTier2({
     onObservation: (origin, obs) => { observations.push({ origin, obs }); },
-    redactionFor: () => "values",
+    policyFor: () => ({ redaction: "values" }),
   });
 });
 
@@ -128,7 +128,7 @@ describe("network capture → observation", () => {
   it("should redact sampled values when the origin is shapes-only", async () => {
     tier2.setupTier2({
       onObservation: (origin, obs) => observations.push({ origin, obs }),
-      redactionFor: () => "shapes",
+      policyFor: () => ({ redaction: "shapes" }),
     });
     await tier2.attach(1, "https://app.example.com");
     withBody(JSON.stringify({ name: "secret" }));
@@ -189,16 +189,10 @@ describe("WebSocket frames over CDP", () => {
     expect(observations[0].obs.ws).toMatchObject({ dir: "out", msgType: "op:sub" });
   });
 
-  it("should ignore frames from an unknown socket, other origins, and non-JSON payloads", async () => {
+  it("should ignore frames from an unknown socket and non-JSON payloads", async () => {
     await tier2.attach(22, ORIGIN);
     await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketFrameReceived",
       { requestId: "unknown", response: { payloadData: "{}" } });
-    expect(observations).toHaveLength(0);
-
-    await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketCreated",
-      { requestId: "other", url: "wss://evil.example.net/x" });
-    await chrome.debugger.onEvent._emit({ tabId: 22 }, "Network.webSocketFrameReceived",
-      { requestId: "other", response: { payloadData: "{}" } });
     expect(observations).toHaveLength(0);
 
     const id = await socket(22, "wss://app.example.com/f2", "ws2");
@@ -280,7 +274,7 @@ describe("redaction guard", () => {
   it("should strip values from both directions in shapes-only mode", async () => {
     tier2.setupTier2({
       onObservation: (origin, obs) => observations.push({ origin, obs }),
-      redactionFor: () => "shapes",
+      policyFor: () => ({ redaction: "shapes" }),
     });
     await tier2.attach(50, ORIGIN);
     withBody(JSON.stringify({ name: "Ada", token: "secret" }));
@@ -295,7 +289,7 @@ describe("redaction guard", () => {
   it("should keep values in values mode", async () => {
     tier2.setupTier2({
       onObservation: (origin, obs) => observations.push({ origin, obs }),
-      redactionFor: () => "values",
+      policyFor: () => ({ redaction: "values" }),
     });
     await tier2.attach(51, ORIGIN);
     withBody(JSON.stringify({ name: "Ada" }));
@@ -306,7 +300,7 @@ describe("redaction guard", () => {
   it("should await an async policy lookup", async () => {
     tier2.setupTier2({
       onObservation: (origin, obs) => observations.push({ origin, obs }),
-      redactionFor: async () => "shapes",
+      policyFor: async () => ({ redaction: "shapes" }),
     });
     await tier2.attach(52, ORIGIN);
     withBody(JSON.stringify({ name: "Ada" }));
@@ -317,11 +311,67 @@ describe("redaction guard", () => {
   it("should fail safe to shapes-only if the policy lookup throws", async () => {
     tier2.setupTier2({
       onObservation: (origin, obs) => observations.push({ origin, obs }),
-      redactionFor: () => { throw new Error("worker asleep"); },
+      policyFor: () => { throw new Error("worker asleep"); },
     });
     await tier2.attach(53, ORIGIN);
     withBody(JSON.stringify({ name: "Ada" }));
     await fireRequest(53, { url: `${ORIGIN}/api/me`, requestId: "s4" });
     expect(observations[0].obs.shape.children.name.v).toBeUndefined();
+  });
+});
+
+describe("what belongs to the watched page", () => {
+  const request = async (source, { id = "q", url, type, documentURL, body = { a: 1 }, headers = {} }) => {
+    withBody(JSON.stringify(body));
+    const emit = (m, p) => chrome.debugger.onEvent._emit(source, m, p);
+    await emit("Network.requestWillBeSent", { requestId: id, type, documentURL, timestamp: 10, request: { method: "GET", url } });
+    await emit("Network.responseReceived", { requestId: id, timestamp: 10.25, response: { mimeType: "application/json", status: 200, url, headers } });
+    await emit("Network.loadingFinished", { requestId: id });
+  };
+  const page = `${ORIGIN}/dashboard`;
+
+  it("should capture an API on another host, with timing and headers", async () => {
+    await tier2.attach(60, ORIGIN);
+    await request({ tabId: 60 }, { url: "https://api.example.com/u", type: "Fetch", documentURL: page, headers: { "API-Version": "3", "Set-Cookie": "s=1" } });
+    expect(observations[0]).toMatchObject({ origin: ORIGIN, obs: { url: "https://api.example.com/u", ms: 250, headers: { "api-version": "3" } } });
+    expect(JSON.stringify(observations)).not.toContain("s=1");
+  });
+  it("should ignore other sites' frames and cross-origin non-API resources", async () => {
+    await tier2.attach(61, ORIGIN);
+    await request({ tabId: 61 }, { url: "https://ads.net/bid", type: "XHR", documentURL: "https://ads.net/frame" });
+    await request({ tabId: 61 }, { url: "https://cdn.net/data.json", type: "Script", documentURL: page });
+    expect(observations).toEqual([]);
+  });
+  it("should watch web workers but not foreign frames", async () => {
+    await tier2.attach(62, ORIGIN);
+    expect(chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 62 }, "Target.setAutoAttach", expect.objectContaining({ flatten: true }), expect.any(Function));
+    const spy = chrome.debugger.sendCommand;
+    await chrome.debugger.onEvent._emit({ tabId: 62 }, "Target.attachedToTarget", { sessionId: "w", targetInfo: { type: "worker" } });
+    await chrome.debugger.onEvent._emit({ tabId: 62 }, "Target.attachedToTarget", { sessionId: "f", targetInfo: { type: "iframe" } });
+    expect(spy.mock.calls.filter((c) => c[1] === "Network.enable" && c[0].sessionId).map((c) => c[0].sessionId)).toEqual(["w"]);
+    await request({ tabId: 62, sessionId: "w" }, { url: "https://api.example.com/from-worker", type: "Fetch", documentURL: `${ORIGIN}/w.js` });
+    expect(observations).toHaveLength(1);
+  });
+  it("should ask for a request body CDP left out of the event", async () => {
+    await tier2.attach(65, ORIGIN);
+    chrome.debugger.sendCommand = vi.fn((t, method, p, cb) => cb({ "Network.getResponseBody": { body: "{}" }, "Network.getRequestPostData": { postData: '{"qty":1}' } }[method] || {}));
+    const emit = (m, p) => chrome.debugger.onEvent._emit({ tabId: 65 }, m, { requestId: "p", ...p });
+    await emit("Network.requestWillBeSent", { request: { method: "POST", url: `${ORIGIN}/o`, hasPostData: true } });
+    await emit("Network.responseReceived", { response: { mimeType: "application/json", status: 200 } });
+    await emit("Network.loadingFinished", {});
+    expect(observations[0].obs.reqShape.children.qty).toBeDefined();
+  });
+  it("should follow the tab when it navigates to another watched site", async () => {
+    await tier2.attach(63, ORIGIN);
+    await tier2.attach(63, "https://second.example.com");
+    await request({ tabId: 63 }, { url: "https://second.example.com/x", type: "Fetch", documentURL: "https://second.example.com/" });
+    expect(observations[0].origin).toBe("https://second.example.com");
+  });
+  it("should decode binary socket frames", async () => {
+    await tier2.attach(64, ORIGIN);
+    await chrome.debugger.onEvent._emit({ tabId: 64 }, "Network.webSocketCreated", { requestId: "b", url: "wss://rt.example.com/s" });
+    const payloadData = Buffer.from([0x81, 0xa4, 0x74, 0x79, 0x70, 0x65, 0xa1, 0x78]).toString("base64");   // {type:"x"}
+    await chrome.debugger.onEvent._emit({ tabId: 64 }, "Network.webSocketFrameReceived", { requestId: "b", response: { opcode: 2, payloadData } });
+    expect(observations[0].obs.ws.msgType).toBe("type:x");
   });
 });

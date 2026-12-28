@@ -1,7 +1,7 @@
 // Side-panel surfaces added in v1.1: baseline pin/unpin + baseline diff, spec
 // import + conformance report, request-body export, storage banners and
 // backup/restore.
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { makeChrome } from "../helpers/chrome-mock.js";
 import { mount, settle } from "../helpers/dom.js";
 
@@ -208,7 +208,7 @@ describe("request-body export", () => {
     const calls = [];
     await mountPanel(() => panelState(), calls);
     await click([...document.querySelectorAll("#view-endpoints .ep-row")].find((r) => r.textContent.includes("/orders")));
-    await click($("sideseg").querySelector('[data-w="request"]'));
+    await click($("sideseg").querySelector('[data-k="request"]'));
     expect(calls.filter((c) => c.type === "tt:export").pop()).toMatchObject({ which: "request", format: "ts" });
     expect($("exportcode").textContent).toContain("sku");
   });
@@ -220,7 +220,7 @@ describe("spec conformance", () => {
     await mountPanel(() => panelState());
     document.querySelector('[data-view="stores"]').click();
     await settle();
-    expect($("view-stores").textContent).toContain("Import your team's OpenAPI");
+    expect($("view-stores").textContent).toContain("Import your OpenAPI 3.x or Swagger 2.0");
   });
 
   it("should import a file, report the count, and open the report", async () => {

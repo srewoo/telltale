@@ -25,11 +25,11 @@ const clearDrifts = () => send({ type: "tt:acknowledge", origin: ORIGIN });
 const GOOD = { id: 1, name: "Ada", active: true };
 
 beforeAll(async () => {
-  globalThis.navigator = { storage: {
+  vi.stubGlobal("navigator", { storage: {
     persist: vi.fn().mockResolvedValue(true),
     persisted: vi.fn().mockResolvedValue(true),
     estimate: vi.fn().mockResolvedValue({ usage: 1024, quota: 1048576 }),
-  } };
+  } });
   chrome = makeChrome({ tabs: [{ id: 1, url: `${ORIGIN}/page` }], storage: { notifyFloor: "off", ttAutoBackup: false } });
   vi.stubGlobal("chrome", chrome);
   await import("../../extension/src/background.js");

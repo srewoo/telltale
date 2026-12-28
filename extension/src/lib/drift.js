@@ -1,123 +1,146 @@
 // Telltale — drift detection + taxonomy (6.4), gated by confidence (6.3) and
 // volatile suppression (6.5). Compares a single-sample shape against the
 // ACCUMULATED schema captured so far (call before merging the new sample).
-import { isExpected, dominantType, enumCandidate, presenceRatio } from "./inference.js";
+import {
+  CONF, isExpected, dominantType, knownTypes, enumCandidate, enumFingerprints, presenceRatio, objectCount,
+} from "./inference.js";
+import { MAP_KEY, sampleValues, magnitudeOf } from "./shape.js";
 
 export const SEVERITY = { high: "high", medium: "medium", low: "low" };
+const RANGE_JUMP = 2;   // orders of magnitude; dollars -> cents is exactly 2
+
+const own = (obj, k) => (obj && Object.hasOwn(obj, k) ? obj[k] : undefined);
+const pct = (node, parentSeen) => Math.round(presenceRatio(node, parentSeen) * 100);
 
 // Walk expected schema vs observed sample, collecting drift events.
 // conf may be a per-endpoint threshold override; defaults to global CONF.
-export function detectDrift(schema, sample, conf) {
+export function detectDrift(schema, sample, conf = CONF) {
   const events = [];
   if (!schema || !schema.root || !sample) return events;
-  walk(schema.root, sample, "$", schema.root.seen, events, conf);
+  const c = { ...CONF, ...conf };
+  checkLeaf(schema.root, sample, "$", schema.root.seen, events, c);
+  walk(schema.root, sample, "$", events, c);
   return events;
 }
 
-function typeOf(sampleNode) {
-  if (!sampleNode) return null;
-  if (sampleNode.type === "number") return sampleNode.int ? "integer" : "number";
-  return sampleNode.type;
+// Non-null types present in one sample, integers told apart from floats.
+function typesOf(sample) {
+  if (sample.type === "union") return sample.of.filter((t) => t !== "null");
+  if (sample.type === "null") return [];
+  if (sample.type === "number") return [sample.int ? "integer" : "number"];
+  return [sample.type];
 }
+const isNumeric = (t) => t === "integer" || t === "number";
+const compatible = (a, b) => a === b || (isNumeric(a) && isNumeric(b));
 
-function walk(accNode, sampleNode, path, parentSeen, events, conf) {
-  if (!accNode) return;
-
-  // Recurse into array element shapes.
-  if (accNode.element && sampleNode && sampleNode.element) {
-    checkLeaf(accNode.element, sampleNode.element, `${path}[]`, accNode.seen, events, conf);
-    walk(accNode.element, sampleNode.element, `${path}[]`, accNode.seen, events, conf);
+function walk(acc, sample, path, events, conf) {
+  if (!acc || !sample) return;
+  if (acc.element && sample.element) {
+    checkLeaf(acc.element, sample.element, `${path}[]`, acc.seen, events, conf);
+    walk(acc.element, sample.element, `${path}[]`, events, conf);
   }
-
-  // Object: compare expected children against what's present now.
-  const hasChildren = accNode.children && Object.keys(accNode.children).length;
-  if (!hasChildren) return;
-  const present = sampleNode && sampleNode.type === "object" ? sampleNode.children || {} : {};
-  for (const key of Object.keys(accNode.children)) {
-    const child = accNode.children[key];
+  // When the parent is null or changed type, that is the finding; repeating it
+  // for every child would bury it.
+  if (sample.type !== "object" || sample.capped) return;
+  const base = objectCount(acc);
+  for (const key of Object.keys(acc.children || {})) {
+    if (key === MAP_KEY && !own(sample.children, key)) continue;   // an empty dictionary is fine
+    const child = acc.children[key];
     const childPath = `${path}.${key}`;
-    const childSample = present[key];
-
-    if (childSample === undefined) {
-      // field absent in this response
-      if (isExpected(child, accNode.seen, conf) && !child.volatile) {
-        events.push({
-          type: "field_disappeared", severity: SEVERITY.high, path: childPath,
-          confidence: Math.round(presenceRatio(child, accNode.seen) * 100),
-          seen: child.seen, before: dominantType(child), after: "(absent)",
-        });
-      }
-      continue;
-    }
-    checkLeaf(child, childSample, childPath, accNode.seen, events, conf);
-    walk(child, childSample, childPath, accNode.seen, events, conf);
+    const childSample = own(sample.children, key);
+    checkPresence(child, childSample, childPath, base, events, conf);
+    if (!childSample) continue;
+    checkLeaf(child, childSample, childPath, base, events, conf);
+    walk(child, childSample, childPath, events, conf);
   }
 }
 
-function checkLeaf(accNode, sampleNode, path, parentSeen, events, conf) {
-  if (accNode.volatile) return; // suppress volatile fields entirely
-  const expected = isExpected(accNode, parentSeen, conf);
-  const accType = dominantType(accNode);
-  const sampType = typeOf(sampleNode);
+const suppressed = (acc) => acc.ephemeral === true || acc.volatileOverride === "volatile";
 
-  // Type drift on a stable field — high signal even early, but only when the
-  // field already has a clear dominant type and the new type differs.
-  if (sampType && sampType !== "null" && accType !== "unknown" && sampType !== accType) {
-    // tolerate integer/number coexistence handled by dominantType; flag real changes
-    const numFuzz = (accType === "integer" && sampType === "number") ||
-                    (accType === "number" && sampType === "integer");
-    if (!numFuzz) {
-      events.push({
-        type: "type_changed", severity: SEVERITY.high, path,
-        confidence: Math.round(presenceRatio(accNode, parentSeen) * 100),
-        seen: accNode.seen, before: accType, after: sampType,
-      });
-      return;
-    }
+function checkPresence(acc, sample, path, parentSeen, events, conf) {
+  if (suppressed(acc) || !isExpected(acc, parentSeen, conf)) return;
+  const event = { type: "field_disappeared", path, confidence: pct(acc, parentSeen),
+    seen: acc.seen, before: dominantType(acc) };
+  if (!sample) events.push({ ...event, severity: SEVERITY.high, after: "(absent)" });
+  else if (sample.partial && !acc.partialCount) {
+    events.push({ ...event, severity: SEVERITY.medium, after: "(absent in some items)" });
   }
+}
 
-  // First-ever null on a field never previously null.
-  if (sampType === "null" && accNode.nullCount === 0 && expected) {
-    events.push({
-      type: "first_null", severity: SEVERITY.medium, path,
-      confidence: Math.round(presenceRatio(accNode, parentSeen) * 100),
-      seen: accNode.seen, before: accType + " (non-null)", after: "null",
-    });
+function checkLeaf(acc, sample, path, parentSeen, events, conf) {
+  if (suppressed(acc)) return;
+  const known = knownTypes(acc);
+  const found = typesOf(sample);
+  const base = { path, confidence: pct(acc, parentSeen), seen: acc.seen };
+
+  const surprising = found.filter((t) => !known.some((k) => compatible(k, t)));
+  if (known.length && surprising.length) {
+    if (acc.seen >= conf.settleObs) {
+      events.push({ ...base, type: "type_changed", severity: SEVERITY.high,
+        before: known.join(" | "), after: found.join(" | ") });
+    }
     return;
   }
+  const hasNull = sample.type === "null" || sample.nullable === true;
+  if (hasNull && acc.nullCount === 0 && isExpected(acc, parentSeen, conf)) {
+    events.push({ ...base, type: "first_null", severity: SEVERITY.medium,
+      before: `${dominantType(acc)} (non-null)`, after: sample.type === "null" ? "null" : "null (in some items)" });
+    return;
+  }
+  if (!acc.volatile) checkEnum(acc, sample, base, events, conf);
+  checkRange(acc, sample, base, events, conf);
+}
 
-  // New enum value never seen before — gated by enum stability + sample count.
-  const en = enumCandidate(accNode, conf);
-  if (en && "v" in sampleNode) {
-    const val = String(sampleNode.v);
-    if (!en.includes(val)) {
-      events.push({
-        type: "new_enum_value", severity: SEVERITY.low, path,
-        confidence: 100, seen: accNode.seen,
-        before: `enum {${en.join(", ")}}`, after: val,
-      });
-    }
+function checkEnum(acc, sample, base, events, conf) {
+  const event = { ...base, type: "new_enum_value", severity: SEVERITY.low, confidence: 100 };
+  const values = enumCandidate(acc, conf);
+  if (values) {
+    const fresh = sampleValues(sample).map(String).filter((v) => !values.includes(v));
+    if (fresh.length) events.push({ ...event, before: `enum {${values.join(", ")}}`, after: fresh.join(", ") });
+    return;
+  }
+  const prints = enumFingerprints(acc, conf);
+  if (prints && sample.hs?.some((h) => !prints.includes(h))) {
+    events.push({ ...event, before: `${prints.length} known value${prints.length === 1 ? "" : "s"}`,
+      after: "a value never seen before" });
+  }
+}
+
+function checkRange(acc, sample, base, events, conf) {
+  if (acc.idLike || !acc.mag || acc.mag.n < conf.rangeMinObs) return;
+  const m = magnitudeOf(sample);
+  if (!m) return;
+  if (m.hi >= acc.mag.hi + RANGE_JUMP) {
+    // Decimals that became much larger whole numbers are the signature of a
+    // unit change (19.99 dollars -> 1999 cents).
+    const unitChange = acc.floatCount > 0 && sample.int;
+    events.push({ ...base, type: "value_range", severity: unitChange ? SEVERITY.medium : SEVERITY.low,
+      before: `below 10^${acc.mag.hi + 1}`, after: `about 10^${m.hi}` });
+  } else if (m.neg && !acc.mag.neg) {
+    events.push({ ...base, type: "value_range", severity: SEVERITY.low, before: "never negative", after: "negative" });
   }
 }
 
 // New field never seen in the schema (additive, info) — detected by diffing the
 // sample's keys against the accumulated object.
-export function detectNewFields(schema, sample) {
+export function detectNewFields(schema, sample, conf = CONF) {
   const events = [];
   if (!schema || !schema.root) return events;
-  walkNew(schema.root, sample, "$", events);
+  walkNew(schema.root, sample, "$", events, { ...CONF, ...conf });
   return events;
 }
-function walkNew(accNode, sampleNode, path, events) {
-  if (!accNode || !sampleNode || sampleNode.type !== "object") return;
-  const accChildren = accNode.children || {};
-  for (const key of Object.keys(sampleNode.children || {})) {
+function walkNew(acc, sample, path, events, conf) {
+  if (!acc || !sample) return;
+  if (acc.element && sample.element) walkNew(acc.element, sample.element, `${path}[]`, events, conf);
+  if (sample.type !== "object" || acc.capped || own(acc.children, MAP_KEY)) return;
+  for (const key of Object.keys(sample.children || {})) {
     const childPath = `${path}.${key}`;
-    if (!(key in accChildren)) {
+    const child = own(acc.children, key);
+    if (child) walkNew(child, sample.children[key], childPath, events, conf);
+    // Everything is new on an endpoint seen once or twice.
+    else if (objectCount(acc) >= conf.settleObs) {
       events.push({ type: "new_field", severity: SEVERITY.low, path: childPath,
-        confidence: 0, seen: 0, before: "(absent)", after: sampleNode.children[key].type });
-    } else {
-      walkNew(accChildren[key], sampleNode.children[key], childPath, events);
+        confidence: 0, seen: 0, before: "(absent)", after: typesOf(sample.children[key]).join(" | ") || "null" });
     }
   }
 }

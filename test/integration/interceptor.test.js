@@ -1,38 +1,33 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { interceptorListener } from "../helpers/channel.js";
 
-const MARK = "__telltale_obs__";
 const MODULE = "../../extension/src/interceptor.js";
 
 // A minimal fetch Response stub that supports clone().text() + headers.get().
 function fakeResponse(body, { contentType = "application/json", status = 200, url = "https://app.example.com/api" } = {}) {
   return {
     url, status,
+    headers: { get: (n) => (n.toLowerCase() === "content-type" ? contentType : null) },
     clone: () => ({
-      headers: { get: () => contentType },
       text: () => Promise.resolve(body),
     }),
   };
 }
 
+let listener;
+// Resolve with the next observation the interceptor sends.
 function captureObs() {
-  return new Promise((resolve) => {
-    const onMsg = (e) => {
-      if (e.data && e.data[MARK] === true) {
-        window.removeEventListener("message", onMsg);
-        resolve(e.data.obs);
-      }
-    };
-    window.addEventListener("message", onMsg);
-  });
+  const from = listener.seen.length;
+  return vi.waitFor(() => { expect(listener.seen.length).toBeGreaterThan(from); return listener.seen[from]; });
 }
 
 async function loadInterceptor(fetchImpl) {
   delete window.__telltaleInstalled;
   window.fetch = fetchImpl;
   vi.resetModules();
+  listener?.stop();
   await import(MODULE);
-  // hand the interceptor a nonce (source must be the window itself)
-  window.dispatchEvent(new MessageEvent("message", { data: { __telltale_init: true, nonce: "nonce-1" }, source: window }));
+  listener = interceptorListener();
   await new Promise((r) => setTimeout(r, 0));
 }
 

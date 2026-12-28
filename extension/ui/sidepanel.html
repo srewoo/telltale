@@ -14,9 +14,9 @@
 <body>
   <div class="hdr">
     <div class="origin" id="origin"><span class="dot"></span><span class="nm mono" id="originName">—</span></div>
-    <button class="iconbtn" id="pause" title="Pause capture on this tab">⏸</button>
-    <button class="iconbtn" id="theme" title="Toggle theme">◐</button>
-    <button class="iconbtn" id="opts" title="Options">⚙</button>
+    <button type="button" class="iconbtn" id="pause" title="Pause capture on this site" aria-label="Pause capture on this site">⏸</button>
+    <button class="iconbtn" id="theme" title="Toggle theme" aria-label="Toggle theme">◐</button>
+    <button class="iconbtn" id="opts" title="Options" aria-label="Options">⚙</button>
   </div>
 
   <div class="banner evict" id="bnEvict">
@@ -54,32 +54,34 @@
   </div>
 
   <div class="tabs" role="tablist">
-    <button class="tab" role="tab" data-view="drift" aria-selected="false">Drift <span class="badge" id="driftBadge" hidden>0</span></button>
-    <button class="tab" role="tab" data-view="endpoints" aria-selected="true">Endpoints <span class="count" id="epCount">0</span></button>
-    <button class="tab" role="tab" data-view="stores" aria-selected="false">Stores</button>
+    <button class="tab" role="tab" data-view="drift" aria-controls="view-drift" aria-selected="false">Drift <span class="badge" id="driftBadge" hidden>0</span></button>
+    <button class="tab" role="tab" data-view="endpoints" aria-controls="view-endpoints" aria-selected="true">Endpoints <span class="count" id="epCount">0</span></button>
+    <button class="tab" role="tab" data-view="stores" aria-controls="view-stores" aria-selected="false">Stores</button>
   </div>
 
   <div class="body">
-    <div class="view active" id="view-endpoints"></div>
-    <div class="view" id="view-drift"></div>
-    <div class="view" id="view-stores"></div>
+    <div class="view active" id="view-endpoints" role="tabpanel"></div>
+    <div class="view" id="view-drift" role="tabpanel"></div>
+    <div class="view" id="view-stores" role="tabpanel"></div>
     <div class="view" id="view-diff"></div>
     <div class="view" id="view-export"></div>
     <div class="view" id="view-spec"></div>
-    <input type="file" id="specFile" accept=".json,application/json" hidden>
+    <input type="file" id="specFile" accept=".json,.yaml,.yml,application/json,application/yaml" aria-label="OpenAPI or Swagger file" hidden>
     <div class="view" id="view-empty">
       <div class="empty">
         <div class="mark">◷</div>
         <h2>Telltale isn't watching this site yet</h2>
         <p>Enable capture and browse normally. Telltale learns your API from real traffic — no spec, no setup.</p>
         <button class="btn primary" id="watchBtn">● Watch this site</button>
-        <div class="promise">Local-first · stores shapes, not values · nothing leaves your device.</div>
+        <div class="promise">Runs locally · stores shapes, not values · nothing leaves your device.</div>
       </div>
     </div>
   </div>
 
-  <div class="footer" id="footer"></div>
-  <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo">Undo</button></div>
+  <div class="footer" id="footer"><span id="footStats"></span><span class="push"></span>
+    <button type="button" class="flink" id="helpLink">Help</button><span class="sep">·</span>
+    <button type="button" class="flink" id="privacyLink">Privacy</button></div>
+  <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo">Undo</button></div>
 
   <script type="module" src="sidepanel.js"></script>
 </body>

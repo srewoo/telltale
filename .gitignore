@@ -1,5 +1,6 @@
 .claude/
 *.md
+!README.md
 prototype.html
 node_modules/
 dist/

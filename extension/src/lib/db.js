@@ -10,7 +10,7 @@ export function open() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
-      const db = e.target.result;
+      const db = req.result;
       // Forward-only migrations keyed off oldVersion.
       if (e.oldVersion < 1) {
         const sig = db.createObjectStore("signatures", { keyPath: "id" });
@@ -58,16 +58,26 @@ export function all(store) {
   return open().then((db) => req2promise(db.transaction(store).objectStore(store).getAll()));
 }
 
-// Delete every signature, drift, baseline and imported spec for an origin
-// ("forget this origin").
-export async function forgetOrigin(origin) {
-  const sigs = await allByIndex("signatures", "origin", origin);
-  const drifts = await allByIndex("drifts", "origin", origin);
-  const baselines = await allByIndex("baselines", "origin", origin).catch(() => []);
+const prefixRange = (prefix) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+
+// Every row whose primary key starts with `prefix`.
+export function allByPrefix(store, prefix) {
+  return open().then((db) => req2promise(db.transaction(store).objectStore(store).getAll(prefixRange(prefix))));
+}
+const delByPrefix = (store, prefix) => tx(store, "readwrite", (s) => s.delete(prefixRange(prefix)));
+
+// "Forget this origin": remove everything recorded about it, including the
+// noise rules and status counters whose keys contain its URLs.
+export async function forgetOrigin(origin, host = origin) {
+  const ids = async (store) => (await allByIndex(store, "origin", origin)).map((r) => r.id);
+  const [sigs, drifts, baselines] = await Promise.all(["signatures", "drifts", "baselines"].map(ids));
   await Promise.all([
-    ...sigs.map((s) => del("signatures", s.id)),
-    ...drifts.map((d) => del("drifts", d.id)),
-    ...baselines.map((b) => del("baselines", b.id)),
+    ...sigs.map((id) => del("signatures", id)),
+    ...drifts.map((id) => del("drifts", id)),
+    ...baselines.map((id) => del("baselines", id)),
+    ...["rest", "gql", "ws", "grpc"].flatMap((kind) =>
+      [delByPrefix("suppressions", `${kind}|${host}|`), delByPrefix("meta", `${kind}|${host}|`)]),
+    del("meta", `uc|${origin}`),
     del("specs", origin),
     del("origins", origin),
   ]);

@@ -10,7 +10,7 @@ const UI = (name) => join(process.cwd(), "extension", "ui", name);
 export function bodyOf(htmlFile) {
   const html = readFileSync(UI(htmlFile), "utf8");
   const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  let inner = m ? m[1] : html;
+  const inner = m ? m[1] : html;
   // Strip the module <script> tag — the test imports the module itself.
   return inner.replace(/<script[\s\S]*?<\/script>/gi, "");
 }

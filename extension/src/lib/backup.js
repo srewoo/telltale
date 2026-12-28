@@ -21,7 +21,12 @@ export const BACKUP_VERSION = 1;
 
 const K = { backup: "ttBackup", prev: "ttBackupPrev", at: "ttBackupAt", sentinel: "ttSentinel" };
 
-const area = () => chrome?.storage?.local;
+/**
+ * chrome.storage.local, typed loosely: what comes back is our own data, and
+ * restore() validates it before use.
+ * @returns {{get: (k: any) => Promise<Record<string, any>>, set: (v: object) => Promise<void>} | undefined}
+ */
+const area = () => /** @type {any} */ (chrome?.storage?.local);
 
 // ---- quota -----------------------------------------------------------------
 export async function storageHealth() {
@@ -73,6 +78,24 @@ export async function writeBackup(ts = 0) {
   await a.set(write);
   await updateSentinel(snap.signatures.length, ts);
   return { ok: true, bytes: json.length, slim: snap.slim, endpoints: snap.signatures.length };
+}
+
+// Forgetting an origin must reach the backups too, or a restore brings it back.
+export async function dropOriginFromBackups(origin) {
+  const a = area();
+  if (!a) return;
+  const stored = await a.get([K.backup, K.prev]);
+  const host = (() => { try { return new URL(origin).host; } catch { return origin; } })();
+  const mine = (r) => r.origin === origin || String(r.signatureId || "").split("|")[1] === host;
+  for (const key of [K.backup, K.prev]) {
+    const snap = stored[key];
+    if (!snap) continue;
+    const cleaned = { ...snap };
+    for (const list of ["signatures", "origins", "suppressions", "baselines", "drifts"]) {
+      cleaned[list] = (snap[list] || []).filter((r) => !mine(r));
+    }
+    await a.set({ [key]: cleaned });
+  }
 }
 
 // Throttled: called opportunistically from the observation pipeline.
@@ -148,7 +171,7 @@ export async function evictionCheck(ts = 0) {
   const a = area();
   if (!a) return { lost: false };
   const { [K.sentinel]: sentinel } = await a.get(K.sentinel);
-  let actual = 0;
+  let actual;
   try { actual = (await db.all("signatures")).length; } catch { return { lost: false }; }
   if (sentinel && sentinel.endpoints > 0 && actual === 0) {
     const backup = await readBackup("latest");

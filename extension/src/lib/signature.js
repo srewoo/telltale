@@ -76,9 +76,9 @@ export function queryKey(search) {
 export function inferEnv(origin) {
   let host = origin;
   try { host = new URL(origin).host; } catch { /* keep */ }
-  if (/(^|[.\-])(localhost|127\.0\.0\.1)|(:\d+)$|\.local$|\.test$/.test(host)) return "dev";
-  if (/(^|[.\-])(dev|develop)([.\-]|$)/.test(host)) return "dev";
-  if (/(^|[.\-])(stg|stag|staging|qa|uat|preprod|pre-prod)([.\-]|$)/.test(host)) return "staging";
+  if (/(^|[.-])(localhost|127\.0\.0\.1)|(:\d+)$|\.local$|\.test$/.test(host)) return "dev";
+  if (/(^|[.-])(dev|develop)([.-]|$)/.test(host)) return "dev";
+  if (/(^|[.-])(stg|stag|staging|qa|uat|preprod|pre-prod)([.-]|$)/.test(host)) return "staging";
   return "prod";
 }
 
@@ -91,55 +91,57 @@ function gqlName(gql) {
   return gql.name || (gql.hash ? `persisted:${gql.hash.slice(0, 8)}` : "anonymous");
 }
 
-// Split a URL into normalized path + query key once.
-function restParts(url) {
+// Split a URL into API host + normalized path + query key once. A page often
+// talks to several APIs, and `/v1/users` on two of them is two contracts. The
+// host is only recorded when it differs from the page's own, which keeps
+// same-origin signatures identical to earlier versions.
+function urlParts(url, originHost) {
   try {
     const u = new URL(url);
-    return { path: normalizePath(u.pathname), q: queryKey(u.search) };
-  } catch { return { path: url, q: "" }; }
+    return { host: u.host && u.host !== originHost ? u.host : "", path: normalizePath(u.pathname), q: queryKey(u.search) };
+  } catch { return { host: "", path: url, q: "" }; }
+}
+
+// Identity without status class, plus how to describe it.
+function identify(obs, originHost) {
+  const { host, path: urlPath, q } = urlParts(obs.url, originHost);
+  const at = host ? `${host}|` : "";
+  const apiHost = host || undefined;
+
+  if (obs.ws) {
+    // One contract per (socket path, direction, message type) — the WebSocket
+    // equivalent of GraphQL operation keying.
+    const path = obs.ws.path || "/";
+    const dir = obs.ws.dir === "out" ? "out" : "in";
+    const msgType = obs.ws.msgType || null;
+    return { key: `ws|${originHost}|${at}${path}|${dir}|${msgType || "*"}`, kind: "websocket", host: apiHost, path,
+      label: `WS ${dir === "in" ? "▾" : "▴"} ${host}${path}${msgType ? ` · ${msgType}` : ""}`,
+      method: dir === "in" ? "WS◂" : "WS▸", op: `${dir}|${path}|${msgType || "*"}`, ws: { dir, msgType } };
+  }
+  if (obs.grpc) {
+    const path = obs.grpc.path || "/";
+    return { key: `grpc|${originHost}|${at}${path}`, kind: "grpc", host: apiHost, path,
+      label: `gRPC ${host}${path}`, method: "gRPC", op: path };
+  }
+  if (obs.gql) {
+    const kind = obs.gql.kind || "query", name = gqlName(obs.gql);
+    return { key: `gql|${originHost}|${at}${kind}|${name}`, kind: "graphql", host: apiHost,
+      label: `${kind} ${name}${host ? ` @ ${host}` : ""}`, op: `${kind} ${name}` };
+  }
+  const query = q ? `?${q}` : "";
+  return { key: `rest|${originHost}|${obs.method}|${at}${urlPath}${q ? `|${query}` : ""}`, kind: "rest", host: apiHost,
+    label: `${obs.method} ${host}${urlPath}${query}`, method: obs.method, path: urlPath, query: q || undefined };
 }
 
 // Build a stable signature id + human label for an observation.
 export function signatureFor(obs, originHost) {
+  const { key, ...rest } = identify(obs, originHost);
+  // Socket frames have no status of their own.
+  if (obs.ws) return { id: key, statusClass: "2xx", ...rest };
   const cls = statusClass(obs.status);
-
-  if (obs.ws) {
-    // WebSocket frames: one contract per (socket path, direction, message type).
-    // Message-type keying is the WS equivalent of GraphQL operation keying —
-    // without it every frame on a multiplexed socket collapses into one union.
-    const path = obs.ws.path || "/";
-    const dir = obs.ws.dir === "out" ? "out" : "in";
-    const msg = obs.ws.msgType || "*";
-    const id = `ws|${originHost}|${path}|${dir}|${msg}`;
-    return { id, label: `WS ${dir === "in" ? "▾" : "▴"} ${path}${obs.ws.msgType ? ` · ${msg}` : ""}`,
-      kind: "websocket", statusClass: "2xx", method: dir === "in" ? "WS◂" : "WS▸", path, ws: { dir, msgType: obs.ws.msgType || null } };
-  }
-
-  if (obs.grpc) {
-    const path = obs.grpc.path || "/";
-    const id = `grpc|${originHost}|${path}|${cls}`;
-    return { id, label: `gRPC ${path}`, kind: "grpc", statusClass: cls, method: "gRPC", path };
-  }
-
-  if (obs.gql) {
-    const kind = obs.gql.kind || "query";
-    const name = gqlName(obs.gql);
-    const id = `gql|${originHost}|${kind}|${name}|${cls}`;
-    return { id, label: `${kind} ${name}`, kind: "graphql", statusClass: cls };
-  }
-
-  const { path, q } = restParts(obs.url);
-  const id = `rest|${originHost}|${obs.method}|${path}${q ? `|?${q}` : ""}|${cls}`;
-  return { id, label: `${obs.method} ${path}${q ? `?${q}` : ""}`, kind: "rest", statusClass: cls,
-    method: obs.method, path, query: q || undefined };
+  return { id: `${key}|${cls}`, statusClass: cls, ...rest };
 }
 
 // Group key ignoring status class — used to detect status-code drift for the
 // "same request shape" (6.4).
-export function shapeKey(obs, originHost) {
-  if (obs.ws) return `ws|${originHost}|${obs.ws.path || "/"}|${obs.ws.dir === "out" ? "out" : "in"}|${obs.ws.msgType || "*"}`;
-  if (obs.grpc) return `grpc|${originHost}|${obs.grpc.path || "/"}`;
-  if (obs.gql) return `gql|${originHost}|${obs.gql.kind || "query"}|${gqlName(obs.gql)}`;
-  const { path, q } = restParts(obs.url);
-  return `rest|${originHost}|${obs.method}|${path}${q ? `|?${q}` : ""}`;
-}
+export function shapeKey(obs, originHost) { return identify(obs, originHost).key; }
